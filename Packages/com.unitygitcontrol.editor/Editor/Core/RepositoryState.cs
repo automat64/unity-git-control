@@ -1,0 +1,66 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace UnityGitControl.Core
+{
+    public sealed class ChangedPath
+    {
+        public readonly string Path, OriginalPath, XY, Submodule;
+        public readonly bool Conflict;
+
+        public ChangedPath(string path, string xy, bool conflict, string originalPath, string submodule)
+        {
+            Path = path;
+            XY = xy;
+            Conflict = conflict;
+            OriginalPath = originalPath;
+            Submodule = submodule;
+        }
+
+        public bool Untracked => XY == "??";
+        public bool Staged => !Conflict && !Untracked && XY[0] != '.';
+        public bool Unstaged => !Conflict && !Untracked && XY[1] != '.';
+    }
+
+    public sealed class ChangeGroup
+    {
+        public readonly string Path;
+        public readonly IReadOnlyList<ChangedPath> Members;
+
+        internal ChangeGroup(string path, IEnumerable<ChangedPath> members)
+        {
+            Path = path;
+            Members = Array.AsReadOnly(members.OrderBy(p => p.Path, StringComparer.Ordinal).ToArray());
+        }
+    }
+
+    public sealed class RepositoryState
+    {
+        public readonly string Root, ProjectPrefix, Branch, Head, Upstream, Operation;
+        public readonly IReadOnlyList<ChangeGroup> Groups;
+
+        public RepositoryState(string root, string projectPrefix, string branch, string head, string upstream,
+            string operation, IEnumerable<ChangedPath> paths)
+        {
+            Root = root;
+            ProjectPrefix = projectPrefix;
+            Branch = branch;
+            Head = head;
+            Upstream = upstream;
+            Operation = operation;
+            Groups = Array.AsReadOnly(paths.GroupBy(GroupPath, StringComparer.Ordinal)
+                .OrderBy(g => g.Key, StringComparer.Ordinal)
+                .Select(g => new ChangeGroup(g.Key, g)).ToArray());
+        }
+
+        private string GroupPath(ChangedPath entry)
+        {
+            string path = entry.Path;
+            bool asset = path.StartsWith(ProjectPrefix + "Assets/", StringComparison.Ordinal)
+                || path.StartsWith(ProjectPrefix + "Packages/", StringComparison.Ordinal);
+            return asset && path.EndsWith(".meta", StringComparison.Ordinal)
+                ? path.Substring(0, path.Length - 5) : path;
+        }
+    }
+}

@@ -2,6 +2,6 @@
   "name": "com.unitygitcontrol.editor",
   "version": "0.1.0-preview.1",
   "displayName": "Unity Git Control",
-  "description": "Read-only feasibility probes for Git integration in the Unity Editor.",
+  "description": "Inspect repository-wide Git changes and Unity asset metadata from the Editor.",
   "unity": "6000.3"
 }
