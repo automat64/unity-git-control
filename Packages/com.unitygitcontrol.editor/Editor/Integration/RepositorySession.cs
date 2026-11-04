@@ -16,7 +16,7 @@ namespace UnityGitControl.Editor
     {
         private static RepositoryCache cache;
         private static RemoteSync sync;
-        private static readonly HashSet<CancellationTokenSource> comparisons = new HashSet<CancellationTokenSource>();
+        private static readonly HashSet<CancellationTokenSource> backgroundReads = new HashSet<CancellationTokenSource>();
         private static readonly SemaphoreSlim lane = new SemaphoreSlim(1);
         private static TaskCompletionSource<bool> operationFinished;
         internal static bool Busy { get; private set; }
@@ -53,7 +53,7 @@ namespace UnityGitControl.Editor
         }
 
         internal static void Open() { windows++; Refresh(); }
-        internal static void Close() { if (--windows == 0) CancelComparisons(); }
+        internal static void Close() { if (--windows == 0) CancelBackgroundReads(); }
         internal static void Refresh() => cache?.Invalidate();
         private static void FocusChanged(bool focused) { if (focused) Refresh(); }
         private static bool CanQuit()
@@ -63,9 +63,9 @@ namespace UnityGitControl.Editor
             return false;
         }
 
-        private static void CancelComparisons()
+        private static void CancelBackgroundReads()
         {
-            foreach (var read in comparisons) read.Cancel();
+            foreach (var read in backgroundReads) read.Cancel();
         }
 
         private static T ReadInLane<T>(CancellationToken token, Func<T> read)
@@ -75,21 +75,29 @@ namespace UnityGitControl.Editor
             finally { lane.Release(); }
         }
 
-        internal static async Task<SyncComparison> ReadComparison(string remote, string branch, bool freshStatus = false)
+        internal static Task<SyncComparison> ReadComparison(string remote, string branch, bool freshStatus = false)
+        {
+            var state = freshStatus ? null : State;
+            return RunRead((project, token) =>
+                (sync ??= new RemoteSync(project)).InspectLocalRefs(remote, branch, state, token));
+        }
+
+        internal static Task<IReadOnlyList<SetupCheck>> ReadSetup() =>
+            RunRead((project, token) => GitSetup.Inspect(args => GitProcess.Run(project, args, token)));
+
+        private static async Task<T> RunRead<T>(Func<string, CancellationToken, T> inspect)
         {
             var project = Directory.GetParent(Application.dataPath).FullName;
-            var state = freshStatus ? null : State;
             using var read = new CancellationTokenSource();
-            comparisons.Add(read);
+            backgroundReads.Add(read);
             var token = read.Token;
             try
             {
-                var result = await Task.Run(() => ReadInLane(token, () =>
-                    (sync ??= new RemoteSync(project)).InspectLocalRefs(remote, branch, state, token)), token);
+                var result = await Task.Run(() => ReadInLane(token, () => inspect(project, token)), token);
                 token.ThrowIfCancellationRequested();
                 return result;
             }
-            finally { comparisons.Remove(read); }
+            finally { backgroundReads.Remove(read); }
         }
 
         internal static Task<T> RunLocal<T>(Func<LocalChanges, T> operation) =>
@@ -199,7 +207,7 @@ namespace UnityGitControl.Editor
             var finished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             operationFinished = finished;
             Busy = true;
-            CancelComparisons();
+            CancelBackgroundReads();
             EditorApplication.LockReloadAssemblies();
             try
             {
@@ -290,7 +298,7 @@ namespace UnityGitControl.Editor
             AssemblyReloadEvents.beforeAssemblyReload -= Shutdown;
             EditorApplication.quitting -= Shutdown;
             EditorApplication.wantsToQuit -= CanQuit;
-            CancelComparisons();
+            CancelBackgroundReads();
             Stop();
         }
     }

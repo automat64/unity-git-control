@@ -38,6 +38,11 @@ namespace UnityGitControl.GitCli
             if (state.Operation != null || state.Groups.SelectMany(g => g.Members).Any(p => p.Conflict))
                 throw new IOException("Finish the current Git operation or resolve conflicts before using local changes.");
             if (state.Branch == "(detached)") throw new IOException("Switch to a local branch before making changes.");
+            if (action == LocalAction.Commit)
+            {
+                var identity = GitSetup.CommitIdentity(args => Git(args, token));
+                if (identity.Status == SetupStatus.Blocked) throw new IOException(identity.Detail);
+            }
             var keys = new HashSet<string>(selection, StringComparer.Ordinal);
             var selected = state.Groups.Where(g => keys.Contains(g.Path)).SelectMany(g => g.Members).ToArray();
             if (File.Exists(index)) File.Copy(index, scratch);

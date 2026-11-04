@@ -1,0 +1,12 @@
+# Changelog
+
+## Unreleased
+
+- Review repository setup from the Changes window. See recovery instructions for missing Git, a missing working tree or an incomplete commit identity, plus local checks for remotes and LFS. Commit review rechecks the effective author and committer before applying.
+
+## 0.1.0-rc.1
+
+- Stage, unstage and commit grouped Unity assets and metadata from Pending Changes. Review includes the affected paths across the repository and a bounded text preview.
+- Compare local and remote-tracking commits, fetch, push and apply a clean fast-forward pull. Browse commit and asset history, inspect diffs and switch between existing local branches.
+- Inspect verified LFS lock ownership, acquire and release locks, and review a lockable rule for one path or an extension. Preview UnityYAMLMerge results for eligible scene and prefab conflicts.
+- Keep read-only comparisons interruptible and protect native Git writes, commit review and local checkout. The Editor-only package includes its EditMode regression suite.

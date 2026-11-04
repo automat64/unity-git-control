@@ -1,7 +1,7 @@
 {
   "name": "com.unitygitcontrol.editor",
-  "version": "0.1.0-preview.1",
+  "version": "0.1.0-rc.1",
   "displayName": "Unity Git Control",
-  "description": "Inspect repository-wide Git changes and Unity asset metadata from the Editor.",
+  "description": "Review and commit Unity assets and metadata, synchronize Git branches, inspect history and manage Git LFS locks from the Windows Editor.",
   "unity": "6000.3"
 }

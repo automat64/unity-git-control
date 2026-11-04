@@ -20,6 +20,7 @@ namespace UnityGitControl.Editor
         private Toggle selectVisible;
         private ToolbarSearchField pathSearch;
         private HistoryBranchTabs browser;
+        private Action recheckSetup;
         private ListView list;
         private List<ChangeGroup> groups;
         private readonly Dictionary<string, int> sectionCounts = new Dictionary<string, int>();
@@ -53,6 +54,7 @@ namespace UnityGitControl.Editor
             context = WorkspaceUI.Cell(header, "ugc-primary");
             context.name = "repository";
             rootName = WorkspaceUI.Cell(header, "ugc-root-name");
+            CreateSetupPanel(root);
             var tabs = new TabView();
             tabs.style.flexGrow = 1;
             rootVisualElement.Add(tabs);
@@ -81,7 +83,7 @@ namespace UnityGitControl.Editor
 
             var toolbar = new Toolbar();
             toolbar.AddToClassList("ugc-toolbar");
-            toolbar.Add(new ToolbarButton(RepositorySession.Refresh) { text = "Refresh" });
+            toolbar.Add(new ToolbarButton(() => { RepositorySession.Refresh(); recheckSetup(); }) { text = "Refresh" });
             var filterField = new EnumField(filter) { tooltip = "Show groups containing a matching path" };
             filterField.RegisterValueChangedCallback(e =>
             {
@@ -151,12 +153,56 @@ namespace UnityGitControl.Editor
             return label;
         }
 
+        private void CreateSetupPanel(VisualElement root)
+        {
+            var foldout = new Foldout { name = "repository-setup", text = "Repository setup", value = false };
+            root.Add(foldout);
+            var scroll = new ScrollView();
+            scroll.style.maxHeight = 150;
+            foldout.Add(scroll);
+            var details = TextLabel();
+            details.name = "setup-details";
+            scroll.Add(details);
+            var retry = new Button { text = "Recheck setup", name = "recheck-setup" };
+            foldout.Add(retry);
+            int version = viewVersion;
+            bool current() => version == viewVersion && foldout.parent == root;
+            async void Check()
+            {
+                if (!retry.enabledSelf) return;
+                retry.SetEnabled(false);
+                foldout.text = "Repository setup · Checking…";
+                try
+                {
+                    var checks = await RepositorySession.ReadSetup();
+                    if (!current()) return;
+                    var issues = checks.Where(c => c.Status != SetupStatus.Ready).Select(c => c.Name).ToArray();
+                    foldout.text = issues.Length == 0 ? "Repository setup · Ready" : "Repository setup · Review " + string.Join(", ", issues);
+                    details.text = string.Join("\n", checks.Select(c => c.Name + " — " + c.Detail));
+                    if (checks.Any(c => c.Status == SetupStatus.Blocked)) foldout.value = true;
+                }
+                catch (OperationCanceledException)
+                {
+                    if (current()) foldout.text = "Repository setup · Recheck after the Git operation";
+                }
+                catch (Exception ex)
+                {
+                    if (current()) { foldout.text = "Repository setup · Could not check"; details.text = ex.Message; foldout.value = true; }
+                }
+                finally { if (current()) retry.SetEnabled(true); }
+            }
+            recheckSetup = Check;
+            retry.clicked += Check;
+            Check();
+        }
+
         private void Render()
         {
             if (list == null) return;
             var state = RepositorySession.State;
             if (review != null && displayedState != state) ClearReview("Repository changed. Start a fresh review.");
             displayedState = state;
+            localActions.SetEnabled(state != null);
             var selected = list.selectedItems.OfType<ChangeGroup>().Select(g => g.Path).ToHashSet();
             context.text = state == null ? "Repository" : BranchLabel(state);
             rootName.text = state == null ? "" : Path.GetFileName(state.Root);

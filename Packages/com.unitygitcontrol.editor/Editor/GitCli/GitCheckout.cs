@@ -26,11 +26,15 @@ namespace UnityGitControl.GitCli
 
         internal static void RequireLfsFilter(string root)
         {
-            string filter = Git(root, "config --default= --get filter.lfs.process");
-            string skip = Environment.GetEnvironmentVariable("GIT_LFS_SKIP_SMUDGE");
-            if (string.IsNullOrEmpty(filter) || filter.Contains("--skip") ||
-                (!string.IsNullOrEmpty(skip) && skip != "0" && !string.Equals(skip, "false", StringComparison.OrdinalIgnoreCase)))
+            if (!CanHydrate(Git(root, "config --default= --get filter.lfs.process")))
                 throw new IOException("Enable Git LFS checkout in this repository before changing LFS assets.");
+        }
+
+        internal static bool CanHydrate(string filter)
+        {
+            string skip = Environment.GetEnvironmentVariable("GIT_LFS_SKIP_SMUDGE");
+            return !string.IsNullOrWhiteSpace(filter) && !filter.Contains("--skip") &&
+                (string.IsNullOrEmpty(skip) || skip == "0" || string.Equals(skip, "false", StringComparison.OrdinalIgnoreCase));
         }
 
         internal static void VerifyHydrated(string root, string[] lfsPaths)

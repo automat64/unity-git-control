@@ -89,8 +89,8 @@ namespace UnityGitControl.GitCli
                         throw new IOException("Another lock already exists for this path. Refresh ownership before continuing.");
                     throw new IOException("LFS lock service unavailable. Check Git LFS, connectivity and the selected remote.");
                 }
-                if (detail.Contains("not a git repository"))
-                    throw new IOException("This Unity project is outside a Git working tree. Open a version-controlled project and refresh.");
+                if (detail.Contains("not a git repository") || detail.Contains("must be run in a work tree"))
+                    throw new IOException("No Git working tree found for this Unity project. Open the project in a clone, or run git init in the intended project root and refresh.");
                 if (detail.Contains("dubious ownership"))
                     throw new IOException("Git rejected this repository's ownership. Review its ownership in Git, then refresh.");
                 if (network && (detail.Contains("Authentication failed") || detail.Contains("terminal prompts disabled") || detail.Contains("Permission denied (publickey")))
@@ -104,8 +104,8 @@ namespace UnityGitControl.GitCli
                 if (detail.Contains("index.lock")) throw new IOException("Git could not lock the index. Wait for the other operation, refresh and review again.");
                 if (detail.IndexOf("permission denied", StringComparison.OrdinalIgnoreCase) >= 0)
                     throw new IOException("Git could not access a local file. Check file permissions and whether another program has it open.");
-                if (detail.Contains("identity unknown") || detail.Contains("auto-detect email"))
-                    throw new IOException("Set your Git user.name and user.email, then start a fresh review.");
+                if (detail.Contains("identity unknown") || detail.Contains("auto-detect email") || detail.Contains("empty ident name"))
+                    throw new GitIdentityException();
                 throw new IOException("Git " + arguments.Split(' ')[0] + " failed (exit " + exitCode + "). Check repository state, identity and hook output in a terminal, then review again.");
             }
             return streams.output ?? throw new IOException("Git returned more structured data than the package can safely process.");

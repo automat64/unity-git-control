@@ -16,7 +16,7 @@ namespace UnityGitControl.Editor
         private int viewVersion, page;
         private string previewText;
         private Label feedback, pageNumber;
-        private VisualElement panel;
+        private VisualElement panel, localActions;
         private TextField preview, message;
         private Toggle includeExtras;
         private Button apply;
@@ -28,14 +28,14 @@ namespace UnityGitControl.Editor
             WorkspaceUI.Cell(parent, "ugc-section", "Commit message");
             parent.Add(message);
             WorkspaceUI.Cell(parent, "ugc-section", "Review changes");
-            var actions = WorkspaceUI.Box(parent, "ugc-actions");
+            localActions = WorkspaceUI.Box(parent, "ugc-actions");
             foreach (LocalAction action in Enum.GetValues(typeof(LocalAction)))
             {
                 var button = new ToolbarButton(() => BeginReview(action))
                 {
                     name = "review-" + action, text = action + "…", tooltip = "Review " + action.ToString().ToLowerInvariant() + " before applying"
                 };
-                actions.Add(button);
+                localActions.Add(button);
             }
 
             feedback = TextLabel();

@@ -33,7 +33,7 @@ namespace UnityGitControl.Core
                 if (!pending.IsCompleted) return;
                 var completed = pending;
                 pending = null;
-                var failure = completed.Exception?.GetBaseException();
+                var failure = completed.Exception?.Flatten().InnerExceptions[0];
                 if (readingRevision == revision)
                 {
                     var state = completed.Status == TaskStatus.RanToCompletion ? completed.Result : null;
