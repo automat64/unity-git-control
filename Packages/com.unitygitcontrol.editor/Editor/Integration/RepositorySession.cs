@@ -15,6 +15,7 @@ namespace UnityGitControl.Editor
     internal static class RepositorySession
     {
         private static RepositoryCache cache;
+        private static RemoteSync sync;
         private static readonly SemaphoreSlim lane = new SemaphoreSlim(1);
         internal static bool Busy { get; private set; }
         private static int windows;
@@ -42,7 +43,35 @@ namespace UnityGitControl.Editor
         private static void FocusChanged(bool focused) { if (focused) Refresh(); }
         private static bool CanQuit() => !Busy;
 
-        internal static async Task<T> RunLocal<T>(Func<LocalChanges, T> operation)
+        internal static Task<T> RunLocal<T>(Func<LocalChanges, T> operation) =>
+            RunExclusive(project => Task.Run(() => operation(new LocalChanges(project))));
+
+        internal static Task<T> RunSync<T>(Func<RemoteSync, T> operation) =>
+            RunExclusive(project => Task.Run(() => operation(sync ??= new RemoteSync(project))));
+
+        internal static Task<string> Pull(SyncComparison expected) => RunExclusive(async project =>
+        {
+            PullSafety.CheckEditor();
+            var backend = sync ??= new RemoteSync(project);
+            var ready = await Task.Run(() => backend.PreparePull(expected));
+            if (ready.Behind == 0) return "Already up to date with " + ready.Remote + "/" + ready.Branch + ".";
+            var checkout = await Task.Run(() => backend.PrepareCheckout(ready));
+            PullSafety.CheckEditor(ready.Local.ProjectPrefix, checkout.paths);
+            AssetDatabase.DisallowAutoRefresh();
+            try
+            {
+                EditorUtility.DisplayProgressBar("Unity Git Control", "Applying fast-forward to project files…", 0.5f);
+                return await Task.Run(() => backend.FastForward(ready, checkout.lfsPaths));
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+                AssetDatabase.AllowAutoRefresh();
+                AssetDatabase.Refresh();
+            }
+        });
+
+        private static async Task<T> RunExclusive<T>(Func<string, Task<T>> operation)
         {
             if (Busy || EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
                 throw new InvalidOperationException("Wait for Edit Mode and for the current Git operation, import or compilation to finish.");
@@ -51,12 +80,9 @@ namespace UnityGitControl.Editor
             EditorApplication.LockReloadAssemblies();
             try
             {
-                return await Task.Run(() =>
-                {
-                    lane.Wait();
-                    try { return operation(new LocalChanges(project)); }
-                    finally { lane.Release(); }
-                });
+                await lane.WaitAsync();
+                try { return await operation(project); }
+                finally { lane.Release(); }
             }
             finally
             {

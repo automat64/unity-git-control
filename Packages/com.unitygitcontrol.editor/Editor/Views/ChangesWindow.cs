@@ -41,6 +41,7 @@ namespace UnityGitControl.Editor
             rootVisualElement.Add(tabs);
             var changes = new Tab("Changes");
             tabs.Add(changes);
+            CreateSyncTab(tabs);
 
             var toolbar = new Toolbar();
             toolbar.Add(new ToolbarButton(RepositorySession.Refresh) { text = "Refresh" });

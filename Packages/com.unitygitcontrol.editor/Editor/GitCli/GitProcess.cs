@@ -28,6 +28,7 @@ namespace UnityGitControl.GitCli
             };
             info.EnvironmentVariables["LC_ALL"] = "C";
             info.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
+            info.EnvironmentVariables["GCM_INTERACTIVE"] = "Never";
             if (environment != null)
                 foreach (var entry in environment) info.EnvironmentVariables[entry.Key] = entry.Value;
             using (var process = new Process { StartInfo = info })
@@ -57,7 +58,7 @@ namespace UnityGitControl.GitCli
                     {
                         token.ThrowIfCancellationRequested();
                         if (timer.Elapsed.TotalSeconds >= 60)
-                            throw new IOException("Git timed out. Refresh and inspect the repository before retrying.");
+                            throw new IOException("Git timed out. Inspect repository state before retrying. After a transfer, fetch to verify the remote.");
                         if (process.HasExited) Thread.Sleep(10);
                     }
                     if (process.ExitCode != 0)
@@ -68,6 +69,14 @@ namespace UnityGitControl.GitCli
                         if (detail.Contains("dubious ownership"))
                             throw new IOException("Git rejected this repository's ownership. Review its ownership in Git, then refresh.");
                         if (detail.Contains("UGC_REVIEW_CHANGED")) throw new IOException("Repository changed during commit. A fresh review is required.");
+                        if (detail.Contains("Authentication failed") || detail.Contains("terminal prompts disabled") || detail.Contains("Permission denied"))
+                            throw new IOException("Git authentication or access failed. Authenticate with your Git credential helper or SSH client, then retry.");
+                        if (arguments.StartsWith("push ", StringComparison.Ordinal))
+                            throw new IOException("The remote rejected the update or the connection failed. Fetch and check the remote branch and permissions.");
+                        if (arguments.StartsWith("fetch ", StringComparison.Ordinal) || arguments.StartsWith("ls-remote ", StringComparison.Ordinal))
+                            throw new IOException("Could not read the remote branch. Check connectivity, credentials and the selected remote branch.");
+                        if (arguments.StartsWith("lfs ", StringComparison.Ordinal))
+                            throw new IOException("Git LFS transfer failed. Check the LFS installation, endpoint, credentials and object availability.");
                         if (detail.Contains("index.lock")) throw new IOException("Git could not lock the index. Wait for the other operation, refresh and review again.");
                         if (detail.Contains("identity unknown") || detail.Contains("auto-detect email"))
                             throw new IOException("Set your Git user.name and user.email, then start a fresh review.");
