@@ -12,26 +12,27 @@ namespace UnityGitControl.GitCli
 {
     public sealed class RemoteSync
     {
-        private readonly string project;
         private readonly GitStatusReader reader;
         private SyncComparison last;
 
         public RemoteSync(string project)
         {
-            this.project = project;
             reader = new GitStatusReader(project);
         }
 
-        private static string Git(string root, string args, string input = null, bool finishNaturally = false) =>
-            GitProcess.Run(root, args, CancellationToken.None, input: input, finishNaturally: finishNaturally).TrimEnd('\r', '\n');
+        private static string Git(string root, string args) =>
+            GitProcess.Run(root, args, CancellationToken.None).TrimEnd('\r', '\n');
 
-        public SyncComparison Inspect(string remote = null, string branch = null)
+        public SyncComparison Inspect(string remote = null, string branch = null) =>
+            InspectLocalRefs(remote, branch, null, CancellationToken.None);
+
+        internal SyncComparison InspectLocalRefs(string remote, string branch, RepositoryState cachedState, CancellationToken token)
         {
             bool followUpstream = remote == null && branch == null;
-            var local = reader.Read(CancellationToken.None);
-            string root = local.Root;
-            var remotes = Git(root, "remote").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            string[] upstream = Git(root, "for-each-ref --format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream) -- "
+            var local = cachedState ?? reader.Read(token);
+            string Read(string args) => Run(local.Root, args, token).TrimEnd('\r', '\n');
+            var remotes = Read("remote").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            string[] upstream = Read("for-each-ref --format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream) -- "
                 + Arg("refs/heads/" + local.Branch)).Split('\0');
             bool configured = upstream.Length == 3 && remotes.Contains(upstream[0])
                 && upstream[1].StartsWith("refs/heads/", StringComparison.Ordinal);
@@ -44,11 +45,11 @@ namespace UnityGitControl.GitCli
                 if (!remotes.Contains(remote) || remote.StartsWith("-", StringComparison.Ordinal) || remote.Contains(":")
                     || remote.Contains("\\") || remote.StartsWith("/", StringComparison.Ordinal) || remote.Split('/').Any(s => s == "." || s == ".."))
                     throw new IOException("Choose a configured remote name.");
-                Git(root, "check-ref-format " + Arg("refs/heads/" + branch));
+                Read("check-ref-format " + Arg("refs/heads/" + branch));
                 bool isUpstream = configured && upstream[0] == remote && upstream[1] == "refs/heads/" + branch;
                 if (!isUpstream)
                 {
-                    string mapping = Git(root, "config --get-all " + Arg("remote." + remote + ".fetch")).TrimStart('+');
+                    string mapping = Read("config --get-all " + Arg("remote." + remote + ".fetch")).TrimStart('+');
                     if (mapping != "refs/heads/*:refs/remotes/" + remote + "/*" &&
                         mapping != "refs/heads/" + branch + ":refs/remotes/" + remote + "/" + branch)
                         throw new IOException("This remote uses custom fetch mappings. Select its configured upstream or fetch with Git.");
@@ -56,13 +57,13 @@ namespace UnityGitControl.GitCli
                 tracking = isUpstream ? upstream[2] : "refs/remotes/" + remote + "/" + branch;
                 if (!tracking.StartsWith("refs/remotes/" + remote + "/", StringComparison.Ordinal) || tracking.EndsWith("/HEAD", StringComparison.Ordinal))
                     throw new IOException("Choose a remote branch with a dedicated remote-tracking ref.");
-                Git(root, "check-ref-format " + Arg(tracking));
-                string fetchUrl = Git(root, "remote get-url --all -- " + Arg(remote));
-                string pushUrl = Git(root, "remote get-url --push --all -- " + Arg(remote));
+                Read("check-ref-format " + Arg(tracking));
+                string fetchUrl = Read("remote get-url --all -- " + Arg(remote));
+                string pushUrl = Read("remote get-url --push --all -- " + Arg(remote));
                 using (var sha = SHA256.Create())
                     endpoints = Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(fetchUrl + "\0" + pushUrl)));
                 canPush = fetchUrl == pushUrl && !pushUrl.Contains("\n");
-                foreach (string line in Git(root, "for-each-ref --format=%(refname)%00%(objectname)%00%(symref) -- " + Arg(tracking)).Split('\n'))
+                foreach (string line in Read("for-each-ref --format=%(refname)%00%(objectname)%00%(symref) -- " + Arg(tracking)).Split('\n'))
                 {
                     var fields = line.TrimEnd('\r').Split('\0');
                     if (fields.Length != 3 || fields[0] != tracking) continue;
@@ -75,10 +76,10 @@ namespace UnityGitControl.GitCli
                         && last.Remote == remote && last.Branch == branch && last.EndpointIdentity == endpoints
                         && last.Remotes.SequenceEqual(remotes) && last.FollowUpstream == followUpstream)
                         return last;
-                    var counts = Git(root, "rev-list --left-right --count " + local.Head + "..." + tip).Split('\t');
+                    var counts = Read("rev-list --left-right --count " + local.Head + "..." + tip).Split('\t');
                     ahead = int.Parse(counts[0]); behind = int.Parse(counts[1]);
-                    incoming = Describe(root, local.Head, tip, behind);
-                    outgoing = Describe(root, tip, local.Head, ahead);
+                    incoming = Describe(Read, local.Head, tip, behind);
+                    outgoing = Describe(Read, tip, local.Head, ahead);
                 }
             }
             last = new SyncComparison(local, remotes, remote, branch, tracking, tip, endpoints, followUpstream,
@@ -86,12 +87,12 @@ namespace UnityGitControl.GitCli
             return last;
         }
 
-        private static string Describe(string root, string from, string to, int count)
+        private static string Describe(Func<string, string> read, string from, string to, int count)
         {
             if (count == 0) return "";
             string range = from + ".." + to;
-            string commits = Git(root, "log --no-color --max-count=50 --format=%h%x20%s " + range + " --");
-            string[] paths = Git(root, "log --max-count=50 --diff-merges=first-parent --format= --name-only --no-renames -z " + range + " --")
+            string commits = read("log --no-color --max-count=50 --format=%h%x20%s " + range + " --");
+            string[] paths = read("log --max-count=50 --diff-merges=first-parent --format= --name-only --no-renames -z " + range + " --")
                 .Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.Ordinal).ToArray();
             return (count > 50 ? "Latest 50 of " + count + "\n" : "") + commits +
                 (paths.Length == 0 ? "" : "\n\nPaths in listed commits\n" + string.Join("\n", paths.Take(200))) +
@@ -197,7 +198,7 @@ namespace UnityGitControl.GitCli
                 throw new IOException("The reviewed fast-forward is no longer available. Fetch and inspect again.");
             try
             {
-                Git(c.Local.Root, "-c filter.lfs.required=true merge --ff-only --no-autostash --no-squash --commit --no-edit --no-overwrite-ignore -- " + c.Tip, finishNaturally: true);
+                Run(c.Local.Root, "merge --ff-only --no-autostash --no-squash --commit --no-edit --no-overwrite-ignore -- " + c.Tip, CancellationToken.None, gitOptions: "-c filter.lfs.required=true ", finishNaturally: true);
             }
             catch (IOException ex)
             {

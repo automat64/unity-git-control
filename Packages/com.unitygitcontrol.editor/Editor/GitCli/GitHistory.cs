@@ -60,17 +60,27 @@ namespace UnityGitControl.GitCli
             if (parent == null && Git(root, "cat-file -p " + commit).Split(new[] { "\n\n" }, 2, StringSplitOptions.None)[0]
                 .Split('\n').Any(line => line.StartsWith("parent ", StringComparison.Ordinal)))
                 throw new IOException("The parent is outside this shallow history. Deepen the clone to inspect its diff.");
-            var fields = Git(root, DiffTree(parent, commit) + " --name-status -z --").Split('\0');
+            return (parent, ParseChanges(Git(root, DiffTree(parent, commit) + " --name-status -z --")));
+        }
+
+        internal static List<HistoryPath> ParseChanges(string records)
+        {
+            var fields = records.Split('\0');
+            if (fields[fields.Length - 1].Length != 0) throw InvalidChanges();
             var paths = new List<HistoryPath>();
             for (int i = 0; i < fields.Length - 1;)
             {
                 string kind = fields[i++];
+                if (kind.Length == 0 || i >= fields.Length - 1 || fields[i].Length == 0) throw InvalidChanges();
                 string first = fields[i++];
                 bool pair = kind.StartsWith("R", StringComparison.Ordinal) || kind.StartsWith("C", StringComparison.Ordinal);
+                if (pair && (i >= fields.Length - 1 || fields[i].Length == 0)) throw InvalidChanges();
                 paths.Add(new HistoryPath(kind, pair ? fields[i++] : first, pair ? first : null));
             }
-            return (parent, paths);
+            return paths;
         }
+
+        private static InvalidDataException InvalidChanges() => new InvalidDataException("Git returned incomplete history path data.");
 
         private static string DiffTree(string parent, string commit) =>
             "diff-tree --no-commit-id -r --find-renames --no-color --no-ext-diff --no-textconv --ignore-submodules=none " +
@@ -88,12 +98,11 @@ namespace UnityGitControl.GitCli
                 return "Git LFS asset · Git stores a pointer to the file content.\n" + path;
             string names = " -- " + Arg(path.Path) + (path.Previous == null ? "" : " " + Arg(path.Previous));
             string attributes = path.Status == "D" ? parent : commit;
-            string args = "--attr-source=" + attributes + " " + DiffTree(parent, commit);
-            if (Git(root, args + " --numstat -z" + names).StartsWith("-\t-\t", StringComparison.Ordinal))
+            string args = DiffTree(parent, commit);
+            string options = "--attr-source=" + attributes + " ";
+            if (Run(root, args + " --numstat -z" + names, CancellationToken.None, gitOptions: options).StartsWith("-\t-\t", StringComparison.Ordinal))
                 return "Binary file · no text diff.\n" + path;
-            string patch = Git(root, args + " --patch" + names);
-            const int maxChars = 64000;
-            return patch.Length > maxChars ? patch.Substring(0, maxChars) + "\n… preview truncated at 64,000 characters." : patch;
+            return Run(root, args + " --patch" + names, CancellationToken.None, gitOptions: options, preview: true);
         }
     }
 }

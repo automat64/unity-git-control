@@ -39,10 +39,6 @@ done
             if (Environment.OSVersion.Platform != PlatformID.Win32NT)
                 throw new IOException("Reviewed commits currently require Git for Windows.");
             string RunGit(string args, CancellationToken cancellation) => GitProcess.Run(review.Root, args, cancellation).TrimEnd('\r', '\n');
-            var version = RunGit("version", token).Split(' ')[2].Split('.');
-            if (!int.TryParse(version[0], out int major) || !int.TryParse(version[1], out int minor)
-                || major < 2 || (major == 2 && minor < 48))
-                throw new IOException("Reviewed commits require Git for Windows 2.48 or newer.");
             string hooks = RunGit("rev-parse --path-format=absolute --git-path hooks", token);
             string dir = Path.Combine(Path.GetTempPath(), "ugc-hooks-" + Guid.NewGuid().ToString("N"));
             string receipt = Path.Combine(dir, "approved-commit");
@@ -68,14 +64,14 @@ done
                     ["UGC_RECEIPT"] = receipt.Replace('\\', '/')
                 };
                 string config = "-c \"core.hooksPath=" + dir.Replace('\\', '/') + "\" ";
-                GitProcess.Run(review.Root, config + "hook run reference-transaction -- ugc-probe", token, environment: env, finishNaturally: true);
+                GitProcess.Run(review.Root, "hook run reference-transaction -- ugc-probe", token, environment: env, gitOptions: config, finishNaturally: true);
                 if (!File.Exists(receipt) || File.ReadAllText(receipt) != "verified")
                     throw new IOException("Git could not run the commit review guard.");
                 File.Delete(receipt);
                 try
                 {
-                    GitProcess.Run(review.Root, config + "commit --file=-",
-                        token, input: message + "\n", environment: env, finishNaturally: true);
+                    GitProcess.Run(review.Root, "commit --file=-",
+                        token, input: message + "\n", environment: env, gitOptions: config, finishNaturally: true);
                 }
                 catch (IOException) when (File.Exists(receipt) && RunGit("rev-parse HEAD", CancellationToken.None) == File.ReadAllText(receipt)
                     && RunGit("rev-parse HEAD^{tree}", CancellationToken.None) == review.Before)

@@ -17,7 +17,8 @@ namespace UnityGitControl.Editor
         private Button fetch, push, pull;
         private Toolbar targetActions;
         private SyncComparison comparison;
-        private bool syncRunning, explicitTarget;
+        private bool syncRunning, inspecting, explicitTarget, refreshAfterTransfer;
+        private RepositoryState inspectedState;
         private double nextInspection;
 
         private void CreateSyncTab(TabView tabs)
@@ -57,8 +58,8 @@ namespace UnityGitControl.Editor
             tabs.schedule.Execute(() =>
             {
                 UpdateSyncControls();
-                if (tabs.activeTab == syncTab && !syncRunning && !RepositorySession.Busy &&
-                    EditorApplication.timeSinceStartup >= nextInspection && (!explicitTarget || comparison != null))
+                if (tabs.activeTab == syncTab && !syncRunning && !inspecting && !RepositorySession.Busy &&
+                    (refreshAfterTransfer || EditorApplication.timeSinceStartup >= nextInspection || inspectedState != RepositorySession.State) && (!explicitTarget || comparison != null))
                     InspectSync(false);
             }).Every(500);
         }
@@ -116,7 +117,7 @@ namespace UnityGitControl.Editor
             bool idle = !syncRunning && !RepositorySession.Busy;
             bool valid = idle && comparison?.TrackingRef != null;
             bool attached = valid && comparison.Local.Branch != "(detached)" && comparison.Local.Head != "(initial)";
-            targetActions.SetEnabled(idle);
+            targetActions.SetEnabled(idle && !inspecting);
             fetch.SetEnabled(valid);
             push.SetEnabled(attached && comparison.CanPushEndpoint);
             pull.SetEnabled(attached);
@@ -124,29 +125,33 @@ namespace UnityGitControl.Editor
 
         private async void InspectSync(bool manual)
         {
-            if (syncRunning || RepositorySession.Busy) return;
+            if (syncRunning || inspecting || RepositorySession.Busy) return;
             int version = viewVersion;
             string remote = explicitTarget ? remoteField.value : null;
             string branch = explicitTarget ? branchField.value : null;
-            syncRunning = true;
+            inspecting = true;
+            inspectedState = RepositorySession.State;
+            bool fresh = manual || refreshAfterTransfer;
+            refreshAfterTransfer = false;
             UpdateSyncControls();
             try
             {
                 if (explicitTarget && (string.IsNullOrEmpty(remote) || string.IsNullOrEmpty(branch)))
                     throw new InvalidOperationException("Choose a remote and enter its branch.");
-                var result = await RepositorySession.RunSync(git => git.Inspect(remote, branch));
-                if (version != viewVersion || (explicitTarget && (remote != remoteField.value || branch != branchField.value))) return;
+                var result = await RepositorySession.ReadComparison(remote, branch, fresh);
+                if (version != viewVersion || syncRunning || (explicitTarget && (remote != remoteField.value || branch != branchField.value))) return;
                 ShowComparison(result);
                 if (manual) syncResult.text = "Comparison refreshed from local refs.";
             }
+            catch (OperationCanceledException) { /* A foreground action superseded this read. */ }
             catch (Exception ex)
             {
                 if (version == viewVersion) { ShowComparison(null); syncResult.text = ex.Message; }
             }
             finally
             {
-                syncRunning = false;
-                nextInspection = EditorApplication.timeSinceStartup + 5;
+                inspecting = false;
+                nextInspection = EditorApplication.timeSinceStartup + 30;
                 if (version == viewVersion) UpdateSyncControls();
             }
         }
@@ -178,6 +183,7 @@ namespace UnityGitControl.Editor
                 if (version == viewVersion)
                 {
                     syncTab.SetEnabled(true);
+                    refreshAfterTransfer = true;
                     InspectSync(false);
                 }
             }

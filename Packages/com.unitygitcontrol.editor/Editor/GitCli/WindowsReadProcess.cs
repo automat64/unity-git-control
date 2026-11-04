@@ -15,7 +15,7 @@ namespace UnityGitControl.GitCli
     // Assign the entire read to a job at creation, before any child can escape cancellation.
     internal static class WindowsReadProcess
     {
-        internal static (int, (string, string)) Run(ProcessStartInfo info, CancellationToken token, string input, string outputFile)
+        internal static (int, (string, string)) Run(ProcessStartInfo info, CancellationToken token, string input, string outputFile, bool preview)
         {
             using var job = CreateJobObject(IntPtr.Zero, null);
             if (job.IsInvalid) throw new Win32Exception();
@@ -37,7 +37,7 @@ namespace UnityGitControl.GitCli
             using var error = new StreamReader(stderr, Encoding.UTF8);
             try
             {
-                var io = GitProcess.Exchange(stdin, output, error, input, outputFile);
+                var io = GitProcess.Exchange(stdin, output, error, input, outputFile, preview);
                 if (WaitForSingleObject(process, uint.MaxValue) != 0 || !GetExitCodeProcess(process, out int code))
                     throw new Win32Exception();
                 return (code, io.GetAwaiter().GetResult());

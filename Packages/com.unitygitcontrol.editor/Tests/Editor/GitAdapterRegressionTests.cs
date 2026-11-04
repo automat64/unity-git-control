@@ -1,0 +1,203 @@
+using System;
+using System.Collections;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using NUnit.Framework;
+using UnityEngine.TestTools;
+using UnityGitControl.Core;
+using UnityGitControl.Editor;
+using UnityGitControl.GitCli;
+
+namespace UnityGitControl.Tests
+{
+    public sealed class GitAdapterRegressionTests
+    {
+        private string repo;
+
+        [SetUp]
+        public void SetUp()
+        {
+            repo = Path.Combine(Path.GetTempPath(), "ugc-adapter-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(repo);
+            Git("init -q -b main");
+            Git("config core.hooksPath .git/fixture-hooks");
+            Git("config user.name Fixture");
+            Git("config user.email test@example.invalid");
+            Git("config commit.gpgSign false");
+            Git("config core.autocrlf false");
+            Git("commit -qm baseline --allow-empty");
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            foreach (string path in Directory.EnumerateFiles(repo, "*", SearchOption.AllDirectories))
+                File.SetAttributes(path, FileAttributes.Normal);
+            Directory.Delete(repo, true);
+        }
+
+        private string Git(string args, string input = null) =>
+            GitProcess.Run(repo, args, CancellationToken.None, input: input, finishNaturally: true).TrimEnd('\r', '\n');
+
+        [UnityTest]
+        public IEnumerator LargeAssetCanBeStagedUnstagedAndCommittedWithBoundedPreviews()
+        {
+            var task = Task.Run(CheckLargeAsset);
+            while (!task.IsCompleted) yield return null;
+            task.GetAwaiter().GetResult();
+        }
+
+        private void CheckLargeAsset()
+        {
+            const string path = "large.asset";
+            string file = Path.Combine(repo, path);
+            using (var writer = new StreamWriter(file, false, new UTF8Encoding(false)))
+            {
+                string line = new string('x', 1023) + "\n";
+                for (int i = 0; i < 33 * 1024; i++) writer.Write(line);
+            }
+            var changes = new LocalChanges(repo);
+            LocalReview Review(LocalAction action) => changes.Review(action, new[] { path }, CancellationToken.None);
+            void Apply(LocalReview review) => changes.Apply(review, "large reviewed asset", false, CancellationToken.None);
+            void CheckPreview(string patch)
+            {
+                Assert.That(patch.Length, Is.LessThan(GitProcess.PreviewLimit + 100));
+                Assert.That(patch, Does.StartWith("Preview truncated"));
+            }
+
+            var first = Review(LocalAction.Stage);
+            CheckPreview(first.Diff);
+            File.AppendAllText(file, "different bytes beyond the visible preview\n");
+            Assert.That(Assert.Throws<IOException>(() => Apply(first)).Message, Does.Contain("fresh review"));
+            Assert.That(Git("diff --cached --name-only"), Is.Empty);
+            var staged = Review(LocalAction.Stage);
+            Assert.That(staged.Diff, Is.Not.Empty);
+            Apply(staged);
+            var unstage = Review(LocalAction.Unstage);
+            CheckPreview(unstage.Diff);
+            Apply(unstage);
+            Assert.That(Git("diff --cached --name-only"), Is.Empty);
+            Apply(Review(LocalAction.Stage));
+            var commit = Review(LocalAction.Commit);
+            CheckPreview(commit.Diff);
+            Apply(commit);
+            Assert.That(Git("rev-parse HEAD^{tree}"), Is.EqualTo(commit.Before));
+            Assert.That(Git("rev-parse HEAD:" + path), Is.EqualTo(Git("hash-object " + path)));
+            var history = new GitHistory(repo);
+            string tip = Git("rev-parse HEAD");
+            var details = history.Changes(repo, tip);
+            CheckPreview(history.Diff(repo, details.parent, tip, details.paths.Single()));
+            var oversized = Assert.Throws<IOException>(() => GitProcess.Run(repo, "cat-file blob HEAD:" + path, CancellationToken.None));
+            Assert.That(oversized.Message, Does.Contain("structured data"));
+        }
+
+        [TestCase("head", "Permission denied", false, "access a local file")]
+        [TestCase("tail", "Permission denied (publickey)", true, "SSH client")]
+        [TestCase("middle", "UGC_REVIEW_CHANGED", false, "fresh review")]
+        [TestCase("middle", "unclassified", false, "Git commit failed")]
+        public void VerboseHookProducesActionableRedactedErrors(string where, string message, bool network, string expected)
+        {
+            string hooks = Path.Combine(repo, ".git/fixture hooks");
+            Directory.CreateDirectory(hooks);
+            string noise = new string('x', 12288);
+            // Put the guard marker across a 4 KiB boundary and outside the retained head and tail.
+            const string privateText = "private-hook-output";
+            string output = where == "head" ? message + noise : where == "tail" ? noise + message :
+                noise.Substring(0, noise.Length - 3 - privateText.Length) + message + noise;
+            File.WriteAllText(Path.Combine(hooks, "pre-commit"), "#!/bin/sh\nprintf '%s' '" + privateText +
+                output + "' >&2\nexit 1\n", new UTF8Encoding(false));
+            var error = Assert.Throws<IOException>(() => GitProcess.Run(repo, "commit -qm test --allow-empty",
+                CancellationToken.None, gitOptions: "-c " + GitProcess.Arg("core.hooksPath=" + hooks) + " ",
+                finishNaturally: true, network: network));
+            Assert.That(error.Message, Does.Contain(expected));
+            Assert.That(error.Message, Does.Not.Contain("private-hook-output"));
+        }
+
+        [UnityTest]
+        public IEnumerator BranchPreflightChecksTwoThousandDestinationPathsInBatches()
+        {
+            var task = Task.Run(CheckLfsBatches);
+            while (!task.IsCompleted) yield return null;
+            task.GetAwaiter().GetResult();
+        }
+
+        private void CheckLfsBatches()
+        {
+            Git("config filter.lfs.process " + GitProcess.Arg("git-lfs filter-process"));
+            string storage = Path.Combine(repo, ".git", "fixture-lfs");
+            Git("config lfs.storage " + GitProcess.Arg(storage));
+            string[] paths = Enumerable.Range(0, 2000).Select(i => "Assets/[model] β " + i + ".fbx").ToArray();
+            var import = new StringBuilder("commit refs/heads/scale\ncommitter Fixture <test@example.invalid> 1000000000 +0000\ndata 5\nscale\n");
+            string payload = null, pointer = null;
+            using var sha = SHA256.Create();
+            for (int i = 0; i < paths.Length; i++)
+            {
+                string content;
+                if (i == 0) content = "β\0binary\n";
+                else if (i == 1) content = new string('x', 2048);
+                else
+                {
+                    // Include a repeated blob and put the missing-object check at the far end of the batch.
+                    byte[] data = Encoding.ASCII.GetBytes("mesh-" + (i == 3 ? 2 : i));
+                    string oid = BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").ToLowerInvariant();
+                    string dir = Path.Combine(storage, "objects", oid.Substring(0, 2), oid.Substring(2, 2));
+                    Directory.CreateDirectory(dir);
+                    payload = Path.Combine(dir, oid);
+                    File.WriteAllBytes(payload, data);
+                    pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:" + oid + "\nsize " + data.Length + "\n";
+                    content = pointer;
+                }
+                import.Append("M 100644 inline ").Append(paths[i]).Append("\ndata ").Append(Encoding.UTF8.GetByteCount(content))
+                    .Append('\n').Append(content).Append('\n');
+            }
+            Git("fast-import --quiet", import.Append("\ndone\n").ToString());
+            string tree = Git("rev-parse refs/heads/scale^{tree}");
+            var timer = Stopwatch.StartNew();
+            BranchCheckout.RequireLocalLfs(repo, tree, paths);
+            TestContext.WriteLine("Verified 2,000 paths in " + timer.ElapsedMilliseconds + " ms.");
+            File.WriteAllBytes(payload, new byte[1]);
+            Assert.That(Assert.Throws<IOException>(() => BranchCheckout.RequireLocalLfs(repo, tree, paths)).Message, Does.Contain(paths[paths.Length - 1]));
+            File.Delete(payload);
+            Assert.That(Assert.Throws<IOException>(() => BranchCheckout.RequireLocalLfs(repo, tree, paths)).Message, Does.Contain("Missing object"));
+            string malformed = Git("hash-object -w --stdin", pointer.Replace("size ", "size -"));
+            Git("update-index -z --index-info", "100644 " + malformed + "\t" + paths[2] + "\0");
+            Assert.That(Assert.Throws<IOException>(() => BranchCheckout.RequireLocalLfs(repo, Git("write-tree"), new[] { paths[2] })).Message,
+                Does.Contain("Invalid Git LFS pointer"));
+        }
+
+        [Test]
+        public void ComparisonRechecksTrackingRefWithUnchangedLocalStatus()
+        {
+            Git("remote add origin .");
+            string first = Git("rev-parse HEAD");
+            Git("update-ref refs/remotes/origin/main " + first);
+            var sync = new RemoteSync(repo);
+            var old = sync.Inspect("origin", "main");
+            string next = Git("commit-tree HEAD^{tree} -p HEAD -m incoming");
+            Git("update-ref refs/remotes/origin/main " + next);
+            var changed = sync.InspectLocalRefs("origin", "main", old.Local, CancellationToken.None);
+            Assert.That(changed.Tip, Is.EqualTo(next));
+            Assert.That(changed.Behind, Is.EqualTo(1));
+            Git("update-ref refs/heads/main " + next + " " + first);
+            var fresh = sync.InspectLocalRefs("origin", "main", null, CancellationToken.None);
+            Assert.That(fresh.Local.Head, Is.EqualTo(next));
+            Assert.That(fresh.Behind, Is.Zero);
+        }
+
+        [UnityTest]
+        public IEnumerator ActiveComparisonDoesNotBlockForegroundWork()
+        {
+            var read = RepositorySession.ReadComparison(null, null);
+            Assert.That(RepositorySession.Busy, Is.False);
+            var foreground = RepositorySession.RunLocal(_ => "foreground accepted");
+            while (!foreground.IsCompleted || !read.IsCompleted) yield return null;
+            Assert.That(foreground.GetAwaiter().GetResult(), Is.EqualTo("foreground accepted"));
+            Assert.That(read.IsCanceled, Is.True);
+        }
+    }
+}

@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -57,26 +59,60 @@ namespace UnityGitControl.GitCli
             return (paths, lfs);
         }
 
-        private static void RequireLocalLfs(string root, string tip, string[] paths)
+        internal static void RequireLocalLfs(string root, string tip, string[] paths)
         {
             GitCheckout.RequireLfsFilter(root);
             string media = Git(root, "lfs env").Split('\n').FirstOrDefault(s => s.StartsWith("LocalMediaDir=", StringComparison.Ordinal));
             if (media == null) throw new IOException("Git LFS could not locate its local object store.");
             string store = media.Substring("LocalMediaDir=".Length).TrimEnd('\r');
-            foreach (string path in paths)
+            // Ask for sizes first. A filter=lfs path can still point at an ordinary, very large blob.
+            string requests = string.Join("\0", paths.Select(path => tip + ":" + path)) + "\0";
+            string[] records = Run(root, "cat-file --batch-check --buffer -Z", CancellationToken.None, input: requests).Split('\0');
+            if (records.Length != paths.Length + 1 || records[paths.Length].Length != 0) throw InvalidBatch();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var candidates = new List<(string oid, int size, string path)>();
+            for (int i = 0; i < paths.Length; i++)
             {
-                string blob = Arg(tip + ":" + path);
-                if (long.Parse(Git(root, "cat-file -s " + blob)) > 1024) continue;
-                string pointer = Git(root, "cat-file blob " + blob);
-                if (!pointer.StartsWith("version https://git-lfs.github.com/spec/v1\n", StringComparison.Ordinal)) continue;
-                string oid = pointer.Split('\n').FirstOrDefault(l => l.StartsWith("oid sha256:", StringComparison.Ordinal))?.Substring(11);
-                string size = pointer.Split('\n').FirstOrDefault(l => l.StartsWith("size ", StringComparison.Ordinal))?.Substring(5);
-                if (oid == null || oid.Length != 64 || !oid.All(Uri.IsHexDigit) || !long.TryParse(size, out long bytes))
-                    throw new IOException("Invalid Git LFS pointer in the destination: " + path);
-                var file = new FileInfo(Path.Combine(store, oid.Substring(0, 2), oid.Substring(2, 2), oid));
-                if (!file.Exists || file.Length != bytes)
-                    throw new IOException("Fetch the destination's Git LFS objects before switching. Missing object for " + path);
+                string[] fields = records[i].Split(' ');
+                if (fields.Length != 3 || fields[1] != "blob" ||
+                    !long.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out long size)) throw InvalidBatch();
+                string oid = GitHistory.ObjectId(fields[0]);
+                if (size <= 1024 && seen.Add(oid)) candidates.Add((oid, (int)size, paths[i]));
             }
+            if (candidates.Count == 0) return;
+            string output = Path.Combine(Path.GetTempPath(), "ugc-lfs-pointers-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Run(root, "cat-file --batch --buffer -Z", CancellationToken.None,
+                    input: string.Join("\0", candidates.Select(c => c.oid)) + "\0", outputFile: output);
+                using var reader = new BinaryReader(File.OpenRead(output));
+                foreach (var candidate in candidates)
+                {
+                    // Frame by byte count. A small ordinary blob may contain NULs or invalid UTF-8.
+                    byte[] header = Encoding.ASCII.GetBytes(candidate.oid + " blob " + candidate.size.ToString(CultureInfo.InvariantCulture) + "\0");
+                    if (!reader.ReadBytes(header.Length).SequenceEqual(header)) throw InvalidBatch();
+                    byte[] content = reader.ReadBytes(candidate.size);
+                    if (content.Length != candidate.size || reader.BaseStream.ReadByte() != 0) throw InvalidBatch();
+                    RequirePointerObject(store, candidate.path, Encoding.UTF8.GetString(content));
+                }
+                if (reader.BaseStream.ReadByte() != -1) throw InvalidBatch();
+            }
+            finally { File.Delete(output); }
+        }
+
+        private static IOException InvalidBatch() => new IOException("Git could not read the reviewed destination blobs. Refresh Branches and try again.");
+
+        private static void RequirePointerObject(string store, string path, string pointer)
+        {
+            if (!pointer.StartsWith("version https://git-lfs.github.com/spec/v1\n", StringComparison.Ordinal)) return;
+            string oid = pointer.Split('\n').FirstOrDefault(l => l.StartsWith("oid sha256:", StringComparison.Ordinal))?.Substring(11);
+            string size = pointer.Split('\n').FirstOrDefault(l => l.StartsWith("size ", StringComparison.Ordinal))?.Substring(5);
+            if (oid == null || oid.Length != 64 || !oid.All(Uri.IsHexDigit) ||
+                !long.TryParse(size, NumberStyles.None, CultureInfo.InvariantCulture, out long bytes))
+                throw new IOException("Invalid Git LFS pointer in the destination: " + path);
+            var file = new FileInfo(Path.Combine(store, oid.Substring(0, 2), oid.Substring(2, 2), oid));
+            if (!file.Exists || file.Length != bytes)
+                throw new IOException("Fetch the destination's Git LFS objects before switching. Missing object for " + path);
         }
 
         public string Apply(BranchSnapshot snapshot, BranchRef target, string[] lfsPaths) =>
@@ -103,7 +139,7 @@ namespace UnityGitControl.GitCli
                 RequireCurrent(snapshot, target);
                 try
                 {
-                    Run(root, "-c filter.lfs.required=true switch --no-guess --no-recurse-submodules --no-overwrite-ignore -- " + Arg(target.Name), CancellationToken.None, finishNaturally: true);
+                    Run(root, "switch --no-guess --no-recurse-submodules --no-overwrite-ignore -- " + Arg(target.Name), CancellationToken.None, gitOptions: "-c filter.lfs.required=true ", finishNaturally: true);
                 }
                 catch (IOException ex)
                 {

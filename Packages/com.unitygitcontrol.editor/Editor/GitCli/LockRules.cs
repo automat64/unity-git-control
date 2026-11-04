@@ -15,7 +15,7 @@ namespace UnityGitControl.GitCli
         private readonly string project;
         public LockRules(string project) { this.project = project; }
 
-        private static string Pattern(string path, bool byExtension)
+        internal static string Pattern(string path, bool byExtension)
         {
             var pattern = new StringBuilder();
             if (byExtension)

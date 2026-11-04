@@ -13,23 +13,26 @@ namespace UnityGitControl.GitCli
         public LocalChanges(string project) => this.project = project;
 
         private string Git(string args, CancellationToken token, string input = null,
-            Dictionary<string, string> env = null) =>
-            GitProcess.Run(project, args, token, input: input, environment: env, finishNaturally: env != null);
+            Dictionary<string, string> env = null, string options = "") =>
+            GitProcess.Run(project, args, token, input: input, environment: env, gitOptions: options, finishNaturally: env != null);
 
         private string IndexPath(CancellationToken token) =>
             Git("rev-parse --path-format=absolute --git-path index", token).TrimEnd('\r', '\n');
 
         private static void Stale() => throw new IOException("Repository or selection changed. A fresh review is required.");
 
-        public LocalReview Review(LocalAction action, string[] selection, CancellationToken token)
+        public LocalReview Review(LocalAction action, string[] selection, CancellationToken token) =>
+            Review(action, selection, token, includePatch: true);
+
+        private LocalReview Review(LocalAction action, string[] selection, CancellationToken token, bool includePatch)
         {
             string index = IndexPath(token);
             string scratch = index + ".ugc-" + Guid.NewGuid().ToString("N");
-            try { return Prepare(action, selection, index, scratch, token); }
+            try { return Prepare(action, selection, index, scratch, token, includePatch); }
             finally { File.Delete(scratch); }
         }
 
-        private LocalReview Prepare(LocalAction action, string[] selection, string index, string scratch, CancellationToken token)
+        private LocalReview Prepare(LocalAction action, string[] selection, string index, string scratch, CancellationToken token, bool includePatch)
         {
             var state = new GitStatusReader(project).Read(token);
             if (state.Operation != null || state.Groups.SelectMany(g => g.Members).Any(p => p.Conflict))
@@ -42,7 +45,7 @@ namespace UnityGitControl.GitCli
             // Proposing an index edit must not invoke the repository's post-index-change
             // hook on a throwaway index. Notify it once after actual publication.
             string isolated = "-c \"core.hooksPath=" + scratch.Replace('\\', '/') + ".no-hooks\" ";
-            string before = Git(isolated + "write-tree", token, env: env).Trim();
+            string before = Git("write-tree", token, env: env, options: isolated).Trim();
             string baseTree = before;
             var affected = new HashSet<string>(StringComparer.Ordinal);
             foreach (var path in selected)
@@ -63,10 +66,10 @@ namespace UnityGitControl.GitCli
             {
                 if (affected.Count == 0) throw new IOException("Select changes that can be " + (action == LocalAction.Stage ? "staged." : "unstaged."));
                 string command = action == LocalAction.Stage ? "add -A" : "restore --staged --source=" + headTree;
-                GitProcess.Run(state.Root, isolated + command + " --pathspec-from-file=- --pathspec-file-nul", token,
-                    input: string.Join("\0", affected) + "\0", environment: env, finishNaturally: true);
+                GitProcess.Run(state.Root, command + " --pathspec-from-file=- --pathspec-file-nul", token,
+                    input: string.Join("\0", affected) + "\0", environment: env, gitOptions: isolated, finishNaturally: true);
             }
-            string after = Git(isolated + "write-tree", token, env: env).Trim();
+            string after = Git("write-tree", token, env: env, options: isolated).Trim();
             string endpoints = baseTree + " " + after + " --";
             string diffArgs = "diff --no-color --no-ext-diff --no-textconv --no-renames --ignore-submodules=none ";
             string[] paths = GitProcess.Run(state.Root, diffArgs + "--name-only -z " + endpoints, token)
@@ -74,7 +77,7 @@ namespace UnityGitControl.GitCli
             if (paths.Length == 0) throw new IOException("There are no changes to " + action.ToString().ToLowerInvariant() + ".");
             if (action != LocalAction.Commit && paths.Any(p => !affected.Contains(p)))
                 throw new IOException("The selection expands to other paths. Refresh and select the individual files.");
-            string diff = GitProcess.Run(state.Root, diffArgs + "--patch --full-index " + endpoints, token);
+            string diff = includePatch ? GitProcess.Run(state.Root, diffArgs + "--patch --full-index " + endpoints, token, preview: true) : "";
             return new LocalReview(action, state, before, after, diff, selection, paths, affected,
                 selected.Any(p => p.Staged && p.Unstaged));
         }
@@ -85,7 +88,7 @@ namespace UnityGitControl.GitCli
             {
                 if (string.IsNullOrWhiteSpace(message)) throw new IOException("Enter a commit message.");
                 if (review.Extras.Count != 0 && !includeExtras) throw new IOException("Confirm the staged paths outside your selection.");
-                if (!review.Matches(Review(review.Action, review.Selection.ToArray(), token))) Stale();
+                if (!review.Matches(Review(review.Action, review.Selection.ToArray(), token, includePatch: false))) Stale();
                 return GuardedCommit.Run(review, message, token);
             }
 
@@ -97,7 +100,7 @@ namespace UnityGitControl.GitCli
             string scratch = index + ".ugc-" + Guid.NewGuid().ToString("N");
             try
             {
-                var current = Prepare(review.Action, review.Selection.ToArray(), index, scratch, token);
+                var current = Prepare(review.Action, review.Selection.ToArray(), index, scratch, token, includePatch: false);
                 if (!review.Matches(current)) Stale();
                 token.ThrowIfCancellationRequested();
                 if (File.Exists(index)) File.Replace(scratch, index, null);

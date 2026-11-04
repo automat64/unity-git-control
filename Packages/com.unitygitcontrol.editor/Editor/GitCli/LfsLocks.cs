@@ -51,6 +51,11 @@ namespace UnityGitControl.GitCli
             // LFS 3.6 can print an empty JSON result and return success on network or auth errors.
             // Require an independent, successful non-JSON verify with the same paths, IDs and owners.
             string plain = LockCommand(state.Root, state.Branch, remote, verify);
+            return new LockSnapshot(state.Root, state.Branch, remote, context, ParseVerifiedLocks(json, plain));
+        }
+
+        internal static FileLock[] ParseVerifiedLocks(string json, string plain)
+        {
             try
             {
                 using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
@@ -68,7 +73,7 @@ namespace UnityGitControl.GitCli
                     byId.Remove(item.Id);
                 }
                 if (byId.Count != 0) throw new FormatException();
-                return new LockSnapshot(state.Root, state.Branch, remote, context, locks);
+                return locks;
             }
             catch (Exception ex) when (ex is SerializationException || ex is FormatException || ex is ArgumentException || ex is NullReferenceException)
             {

@@ -129,8 +129,8 @@ namespace UnityGitControl.GitCli
                 string oid = GitProcess.Run(root, "hash-object -w " + GitProcess.Arg("--path=" + review.Path) + " -- " + GitProcess.Arg(candidate), CancellationToken.None, finishNaturally: true).Trim();
                 File.Copy(index, scratch);
                 string options = "-c " + GitProcess.Arg("core.hooksPath=" + scratch + ".no-hooks") + " ";
-                GitProcess.Run(root, options + "update-index --add --cacheinfo " + GitProcess.Arg(mode + "," + oid + "," + review.Path),
-                    CancellationToken.None, environment: env, finishNaturally: true);
+                GitProcess.Run(root, "update-index --add --cacheinfo " + GitProcess.Arg(mode + "," + oid + "," + review.Path),
+                    CancellationToken.None, environment: env, gitOptions: options, finishNaturally: true);
                 string stagedEntry = GitProcess.Run(root, "ls-files --stage -z -- " + arg, CancellationToken.None, environment: env);
                 expectedEntry = mode + " " + oid + " 0\t" + review.Path + "\0";
                 if (stagedEntry != expectedEntry) throw Stale();
