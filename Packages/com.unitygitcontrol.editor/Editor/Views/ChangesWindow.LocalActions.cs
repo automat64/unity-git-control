@@ -23,24 +23,30 @@ namespace UnityGitControl.Editor
 
         private void CreateLocalActions(VisualElement parent)
         {
-            var actions = new Toolbar();
+            message = new TextField { multiline = true, name = "commit-message", tooltip = "Commit message" };
+            message.textEdition.placeholder = "Write a commit message…";
+            WorkspaceUI.Cell(parent, "ugc-section", "Commit message");
+            parent.Add(message);
+            WorkspaceUI.Cell(parent, "ugc-section", "Review changes");
+            var actions = WorkspaceUI.Box(parent, "ugc-actions");
             foreach (LocalAction action in Enum.GetValues(typeof(LocalAction)))
             {
                 var button = new ToolbarButton(() => BeginReview(action))
                 {
-                    name = "review-" + action, text = "Review " + action.ToString().ToLowerInvariant()
+                    name = "review-" + action, text = action + "…", tooltip = "Review " + action.ToString().ToLowerInvariant() + " before applying"
                 };
                 actions.Add(button);
             }
-            parent.Add(actions);
+
             feedback = TextLabel();
             feedback.name = "local-result";
-            feedback.text = "Select asset groups to stage or unstage files on disk.";
+            feedback.AddToClassList("ugc-notice");
+            feedback.text = "Review the affected paths before applying an action.";
             parent.Add(feedback);
             panel = new VisualElement();
             parent.Add(panel);
             preview = new TextField { multiline = true, isReadOnly = true, name = "local-preview" };
-            preview.style.height = 150;
+            preview.AddToClassList("ugc-preview");
             preview.verticalScrollerVisibility = ScrollerVisibility.Auto;
             panel.Add(preview);
             var pages = new Toolbar();
@@ -49,9 +55,8 @@ namespace UnityGitControl.Editor
             pages.Add(pageNumber);
             pages.Add(new ToolbarButton(() => ShowPage(page + 1)) { text = "Next" });
             panel.Add(pages);
-            message = new TextField("Commit message") { multiline = true, name = "commit-message" };
             includeExtras = new Toggle("Include all listed staged paths outside my selection") { name = "include-extras" };
-            panel.Add(message);
+
             panel.Add(includeExtras);
             apply = new Button(ApplyReview) { name = "apply-review" };
             panel.Add(apply);
@@ -68,6 +73,7 @@ namespace UnityGitControl.Editor
         private void ClearReview(string notice)
         {
             review = null;
+            message.SetEnabled(true);
             previewText = null;
             panel.style.display = DisplayStyle.None;
             feedback.text = notice;
@@ -92,7 +98,7 @@ namespace UnityGitControl.Editor
                 feedback.text = commit ? "Review the entire staged commit on " + result.Branch + "."
                     : result.PartiallyStaged ? "Partially staged files selected. Review the change to the staged version."
                     : "Review the change to the index. Working files will be preserved.";
-                message.style.display = commit ? DisplayStyle.Flex : DisplayStyle.None;
+                message.SetEnabled(commit);
                 includeExtras.style.display = result.Extras.Count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
                 includeExtras.SetValueWithoutNotify(false);
                 apply.text = commit ? "Commit locally" : action + " reviewed paths";

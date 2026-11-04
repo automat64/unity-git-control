@@ -15,22 +15,7 @@ namespace UnityGitControl.GitCli
             string input = null, IDictionary<string, string> environment = null)
         {
             token.ThrowIfCancellationRequested();
-            var info = new ProcessStartInfo(executable, "--no-optional-locks --literal-pathspecs -c core.fsmonitor=false " + arguments)
-            {
-                WorkingDirectory = directory,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardError = true,
-                RedirectStandardOutput = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8
-            };
-            info.EnvironmentVariables["LC_ALL"] = "C";
-            info.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
-            info.EnvironmentVariables["GCM_INTERACTIVE"] = "Never";
-            if (environment != null)
-                foreach (var entry in environment) info.EnvironmentVariables[entry.Key] = entry.Value;
+            var info = StartInfo(directory, executable, arguments, environment);
             using (var process = new Process { StartInfo = info })
             {
                 try { process.Start(); }
@@ -89,6 +74,42 @@ namespace UnityGitControl.GitCli
                     Stop(process);
                 }
             }
+        }
+
+        internal static string Arg(string value)
+        {
+            var result = new StringBuilder("\"");
+            int slashes = 0;
+            foreach (char c in value)
+            {
+                if (c == '\\') { slashes++; continue; }
+                result.Append('\\', c == '"' ? 2 * slashes + 1 : slashes);
+                slashes = 0;
+                result.Append(c);
+            }
+            return result.Append('\\', 2 * slashes).Append('"').ToString();
+        }
+
+        internal static ProcessStartInfo StartInfo(string directory, string executable, string arguments,
+            IDictionary<string, string> environment = null)
+        {
+            var info = new ProcessStartInfo(executable, "--no-optional-locks --literal-pathspecs -c core.fsmonitor=false " + arguments)
+            {
+                WorkingDirectory = directory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            info.EnvironmentVariables["LC_ALL"] = "C";
+            info.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
+            info.EnvironmentVariables["GCM_INTERACTIVE"] = "Never";
+            if (environment != null)
+                foreach (var entry in environment) info.EnvironmentVariables[entry.Key] = entry.Value;
+            return info;
         }
 
         private static void Stop(Process process)

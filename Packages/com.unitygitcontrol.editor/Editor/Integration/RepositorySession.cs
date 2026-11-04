@@ -17,6 +17,7 @@ namespace UnityGitControl.Editor
         private static RepositoryCache cache;
         private static RemoteSync sync;
         private static readonly SemaphoreSlim lane = new SemaphoreSlim(1);
+        private static TaskCompletionSource<bool> operationFinished;
         internal static bool Busy { get; private set; }
         private static int windows;
         private static double nextTick;
@@ -51,17 +52,39 @@ namespace UnityGitControl.Editor
 
         internal static Task<string> Pull(SyncComparison expected) => RunExclusive(async project =>
         {
-            PullSafety.CheckEditor();
+            CheckoutSafety.CheckEditor();
             var backend = sync ??= new RemoteSync(project);
             var ready = await Task.Run(() => backend.PreparePull(expected));
             if (ready.Behind == 0) return "Already up to date with " + ready.Remote + "/" + ready.Branch + ".";
             var checkout = await Task.Run(() => backend.PrepareCheckout(ready));
-            PullSafety.CheckEditor(ready.Local.ProjectPrefix, checkout.paths);
+            return await ApplyCheckout(ready.Local.ProjectPrefix, checkout.paths, "Applying fast-forward...",
+                () => backend.FastForward(ready, checkout.lfsPaths));
+        });
+
+        internal static async Task<T> Browse<T>(Func<GitHistory, T> read)
+        {
+            // Opening a read-only tab just after a transfer can overlap its final comparison.
+            while (Busy) await operationFinished.Task;
+            return await RunExclusive(project => Task.Run(() => read(new GitHistory(project))));
+        }
+
+        internal static Task<string> SwitchBranch(BranchSnapshot expected, BranchRef target) => RunExclusive(async project =>
+        {
+            CheckoutSafety.CheckEditor();
+            var git = new BranchCheckout(project);
+            var checkout = await Task.Run(() => git.Prepare(expected, target));
+            return await ApplyCheckout(expected.Local.ProjectPrefix, checkout.paths, "Switching to " + target.Name + "...",
+                () => git.Apply(expected, target, checkout.lfsPaths));
+        });
+
+        private static async Task<string> ApplyCheckout(string prefix, string[] paths, string message, Func<string> apply)
+        {
+            CheckoutSafety.CheckEditor(prefix, paths);
             AssetDatabase.DisallowAutoRefresh();
             try
             {
-                EditorUtility.DisplayProgressBar("Unity Git Control", "Applying fast-forward to project files…", 0.5f);
-                return await Task.Run(() => backend.FastForward(ready, checkout.lfsPaths));
+                EditorUtility.DisplayProgressBar("Unity Git Control", message, 0.5f);
+                return await Task.Run(apply);
             }
             finally
             {
@@ -69,13 +92,15 @@ namespace UnityGitControl.Editor
                 AssetDatabase.AllowAutoRefresh();
                 AssetDatabase.Refresh();
             }
-        });
+        }
 
         private static async Task<T> RunExclusive<T>(Func<string, Task<T>> operation)
         {
             if (Busy || EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
                 throw new InvalidOperationException("Wait for Edit Mode and for the current Git operation, import or compilation to finish.");
             string project = Directory.GetParent(Application.dataPath).FullName;
+            var finished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            operationFinished = finished;
             Busy = true;
             EditorApplication.LockReloadAssemblies();
             try
@@ -88,6 +113,7 @@ namespace UnityGitControl.Editor
             {
                 Busy = false;
                 Refresh();
+                finished.SetResult(true);
                 EditorApplication.UnlockReloadAssemblies();
             }
         }

@@ -13,7 +13,7 @@ namespace UnityGitControl.Editor
         private Tab syncTab;
         private DropdownField remoteField;
         private TextField branchField;
-        private Label syncContext, syncLog, syncResult;
+        private Label syncContext, incomingLog, outgoingLog, syncResult;
         private Button fetch, push, pull;
         private Toolbar targetActions;
         private SyncComparison comparison;
@@ -26,16 +26,18 @@ namespace UnityGitControl.Editor
             tabs.Add(syncTab);
             var scroll = new ScrollView();
             syncTab.Add(scroll);
+            var target = WorkspaceUI.Box(scroll, "ugc-sync-target");
+            WorkspaceUI.Cell(target, "ugc-section", "Remote target");
             remoteField = new DropdownField("Remote") { name = "sync-remote" };
             branchField = new TextField("Remote branch") { name = "sync-branch" };
-            scroll.Add(remoteField);
-            scroll.Add(branchField);
+            target.Add(remoteField);
+            target.Add(branchField);
             remoteField.RegisterValueChangedCallback(_ => EditTarget());
             branchField.RegisterValueChangedCallback(_ => EditTarget());
             targetActions = new Toolbar();
             targetActions.Add(new ToolbarButton(() => InspectSync(true)) { text = "Inspect target", name = "inspect-sync" });
             targetActions.Add(new ToolbarButton(() => { explicitTarget = false; InspectSync(true); }) { text = "Use upstream", name = "sync-upstream" });
-            scroll.Add(targetActions);
+            target.Add(targetActions);
             syncContext = TextLabel();
             syncContext.name = "sync-context";
             scroll.Add(syncContext);
@@ -46,8 +48,11 @@ namespace UnityGitControl.Editor
             actions.Add(fetch); actions.Add(push); actions.Add(pull);
             scroll.Add(actions);
             syncResult = TextLabel(); syncResult.name = "sync-result";
-            syncLog = TextLabel(); syncLog.name = "sync-history";
-            scroll.Add(syncResult); scroll.Add(syncLog);
+            syncResult.AddToClassList("ugc-notice");
+            scroll.Add(syncResult);
+            var comparisonBody = WorkspaceUI.Box(scroll, "ugc-split");
+            incomingLog = TransferColumn(comparisonBody, "Incoming", "sync-incoming");
+            outgoingLog = TransferColumn(comparisonBody, "Outgoing", "sync-outgoing");
             ShowComparison(null);
             tabs.schedule.Execute(() =>
             {
@@ -56,6 +61,16 @@ namespace UnityGitControl.Editor
                     EditorApplication.timeSinceStartup >= nextInspection && (!explicitTarget || comparison != null))
                     InspectSync(false);
             }).Every(500);
+        }
+
+        private static Label TransferColumn(VisualElement parent, string title, string id)
+        {
+            var column = WorkspaceUI.Box(parent, "ugc-transfer-column");
+            WorkspaceUI.Cell(column, "ugc-section", title);
+            var label = TextLabel();
+            label.name = id;
+            column.Add(label);
+            return label;
         }
 
         private void EditTarget()
@@ -70,7 +85,7 @@ namespace UnityGitControl.Editor
             comparison = c;
             UpdateSyncControls();
             bool valid = c?.TrackingRef != null;
-            syncLog.text = "";
+            incomingLog.text = outgoingLog.text = "Inspect a target to compare commits.";
             if (c == null) { syncContext.text = "No inspected target."; return; }
             remoteField.choices = c.Remotes.ToList();
             remoteField.SetValueWithoutNotify(c.Remote ?? "");
@@ -89,8 +104,11 @@ namespace UnityGitControl.Editor
                       (c.Ahead > 0 && c.Behind > 0 ? " · Diverged" : "") + "\nFetch to check for newer remote changes.");
             if (!c.CanPushEndpoint) syncContext.text += "\nPush requires a single matching fetch and push URL.";
             if (c.Tip != null && c.Local.Head != "(initial)")
-                syncLog.text = "Incoming (" + c.Behind + ")\n" + (c.Incoming.Length == 0 ? "None" : c.Incoming)
-                    + "\n\nOutgoing (" + c.Ahead + ")\n" + (c.Outgoing.Length == 0 ? "None" : c.Outgoing);
+            {
+                incomingLog.text = c.Behind == 0 ? "No incoming commits" : c.Incoming;
+                outgoingLog.text = c.Ahead == 0 ? "No outgoing commits" : c.Outgoing;
+            }
+            else incomingLog.text = outgoingLog.text = "Comparison unavailable.";
         }
 
         private void UpdateSyncControls()

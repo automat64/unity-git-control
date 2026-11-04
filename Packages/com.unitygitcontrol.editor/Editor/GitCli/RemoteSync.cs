@@ -5,6 +5,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using UnityGitControl.Core;
+using static UnityGitControl.GitCli.GitProcess;
+using static UnityGitControl.GitCli.GitCheckout;
 
 namespace UnityGitControl.GitCli
 {
@@ -18,22 +20,6 @@ namespace UnityGitControl.GitCli
         {
             this.project = project;
             reader = new GitStatusReader(project);
-        }
-
-        // Quote one argv element for Git for Windows (no shell). Never allow an option
-        // or a URL to be substituted for a user-selected, configured remote.
-        private static string Arg(string value)
-        {
-            var result = new StringBuilder("\"");
-            int slashes = 0;
-            foreach (char c in value)
-            {
-                if (c == '\\') { slashes++; continue; }
-                result.Append('\\', c == '"' ? 2 * slashes + 1 : slashes);
-                slashes = 0;
-                result.Append(c);
-            }
-            return result.Append('\\', 2 * slashes).Append('"').ToString();
         }
 
         private static string Git(string root, string args, string input = null) =>
@@ -187,32 +173,13 @@ namespace UnityGitControl.GitCli
             return c;
         }
 
-        private static string[] IncomingPaths(SyncComparison c) => Git(c.Local.Root,
-            "diff --name-only --no-renames -z " + c.Local.Head + " " + c.Tip + " --")
-            .Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
-
-        private static string[] LfsPaths(string root, string tip, string[] paths)
-        {
-            if (paths.Length == 0) return Array.Empty<string>();
-            string[] attributes = Git(root, "check-attr --source=" + tip + " -z --stdin filter",
-                string.Join("\0", paths) + "\0").Split('\0');
-            var matches = new System.Collections.Generic.List<string>();
-            for (int i = 0; i + 2 < attributes.Length; i += 3)
-                if (attributes[i + 2] == "lfs") matches.Add(attributes[i]);
-            return matches.ToArray();
-        }
-
         public (string[] paths, string[] lfsPaths) PrepareCheckout(SyncComparison c)
         {
-            string[] paths = IncomingPaths(c);
+            string[] paths = ChangedPaths(c.Local.Root, c.Local.Head, c.Tip);
             var lfsPaths = LfsPaths(c.Local.Root, c.Tip, paths);
             if (lfsPaths.Length != 0)
             {
-                string filter = Git(c.Local.Root, "config --default= --get filter.lfs.process");
-                string skip = Environment.GetEnvironmentVariable("GIT_LFS_SKIP_SMUDGE");
-                if (string.IsNullOrEmpty(filter) || filter.Contains("--skip") ||
-                    (!string.IsNullOrEmpty(skip) && skip != "0" && !string.Equals(skip, "false", StringComparison.OrdinalIgnoreCase)))
-                    throw new IOException("Enable Git LFS checkout in this repository before pulling LFS assets.");
+                RequireLfsFilter(c.Local.Root);
                 Git(c.Local.Root, "lfs fetch " + Arg(c.Remote) + " " + c.Tip);
             }
             return (paths, lfsPaths);
@@ -235,14 +202,7 @@ namespace UnityGitControl.GitCli
             var actual = reader.Read(CancellationToken.None);
             if (actual.Branch != c.Local.Branch || actual.Head != c.Tip)
                 throw new IOException("Git returned from pull but HEAD differs. Inspect history and Changes before retrying.");
-            foreach (string path in lfsPaths)
-            {
-                var file = new FileInfo(Path.Combine(c.Local.Root, path));
-                if (!file.Exists || file.Length > 1024) continue;
-                using var contents = file.OpenText();
-                if (contents.ReadLine() == "version https://git-lfs.github.com/spec/v1")
-                    throw new IOException("Branch fast-forwarded, but an LFS pointer remains on disk. Check LFS filters and hydrate " + path + " with Git LFS.");
-            }
+            VerifyHydrated(c.Local.Root, lfsPaths);
             return "Fast-forwarded " + actual.Branch + " to " + actual.Head.Substring(0, 8) + ".";
         }
     }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
@@ -12,10 +13,16 @@ namespace UnityGitControl.Editor
     public sealed partial class ChangesWindow : EditorWindow
     {
         private enum Filter { All, Staged, Unstaged, Untracked, Conflicts }
+        [SerializeField] private string activeTabName;
         private Filter filter;
-        private Label context, summary;
+        private Label context, summary, rootName, emptyTitle, emptyHint, selectionLabel, selectionDetails;
+        private VisualElement empty;
+        private Toggle selectVisible;
+        private ToolbarSearchField pathSearch;
+        private HistoryBranchTabs browser;
         private ListView list;
         private List<ChangeGroup> groups;
+        private readonly Dictionary<string, int> sectionCounts = new Dictionary<string, int>();
 
         [MenuItem("Window/Unity Git Control/Changes")]
         public static void Open() => GetWindow<ChangesWindow>("Unity Git Control");
@@ -36,14 +43,43 @@ namespace UnityGitControl.Editor
         public void CreateGUI()
         {
             rootVisualElement.Clear();
+            var root = rootVisualElement;
+            root.AddToClassList("ugc-workspace");
+            root.EnableInClassList("ugc-light", !EditorGUIUtility.isProSkin);
+            var sheet = AssetDatabase.LoadAssetAtPath<StyleSheet>("Packages/com.unitygitcontrol.editor/Editor/Views/Workspace.uss");
+            if (sheet != null && !root.styleSheets.Contains(sheet)) root.styleSheets.Add(sheet);
+            var header = WorkspaceUI.Box(root, "ugc-repository");
+            WorkspaceUI.Cell(header, "ugc-mark", "GIT");
+            context = WorkspaceUI.Cell(header, "ugc-primary");
+            context.name = "repository";
+            rootName = WorkspaceUI.Cell(header, "ugc-root-name");
             var tabs = new TabView();
             tabs.style.flexGrow = 1;
             rootVisualElement.Add(tabs);
-            var changes = new Tab("Changes");
+            var changes = new Tab("Pending Changes") { name = "changes-tab" };
             tabs.Add(changes);
             CreateSyncTab(tabs);
+            browser = new HistoryBranchTabs(tabs);
+            foreach (var tab in tabs.Query<Tab>().ToList())
+                tab.tabHeader.Insert(0, WorkspaceUI.NavIcon(tab.name));
+
+            void Layout(float width)
+            {
+                tabs.EnableInClassList(TabView.verticalUssClassName, width >= 780);
+                root.EnableInClassList("ugc-compact", width < 780);
+                root.EnableInClassList("ugc-small", width < 560);
+            }
+            Layout(position.width);
+            tabs.RegisterCallback<GeometryChangedEvent>(e => Layout(e.newRect.width));
+
+            var body = WorkspaceUI.Box(changes, "ugc-split");
+            var files = WorkspaceUI.Box(body, "ugc-main");
+            var inspector = new ScrollView { name = "change-inspector" };
+            inspector.AddToClassList("ugc-inspector");
+            body.Add(inspector);
 
             var toolbar = new Toolbar();
+            toolbar.AddToClassList("ugc-toolbar");
             toolbar.Add(new ToolbarButton(RepositorySession.Refresh) { text = "Refresh" });
             var filterField = new EnumField(filter) { tooltip = "Show groups containing a matching path" };
             filterField.RegisterValueChangedCallback(e =>
@@ -53,29 +89,56 @@ namespace UnityGitControl.Editor
                 Render();
             });
             toolbar.Add(filterField);
-            changes.Add(toolbar);
-            context = TextLabel();
-            context.name = "repository";
-            context.style.marginTop = 5;
-            context.style.marginLeft = 6;
-            summary = TextLabel();
-            summary.name = "summary";
-            summary.style.marginLeft = 6;
-            summary.style.marginBottom = 4;
-            changes.Add(context);
-            changes.Add(summary);
+            files.Add(toolbar);
+            pathSearch = WorkspaceUI.Search(toolbar, "change-search", "Filter paths");
+            pathSearch.RegisterValueChangedCallback(_ =>
+            {
+                if (review != null) ClearReview("Filter changed. Start a fresh review.");
+                Render();
+            });
+            var columns = WorkspaceUI.Box(files, "ugc-columns");
+            selectVisible = new Toggle { name = "select-visible", tooltip = "Select or clear all visible groups" };
+            selectVisible.AddToClassList("ugc-check");
+            columns.Add(selectVisible);
+            WorkspaceUI.Cell(columns, "ugc-primary", "Item");
+            WorkspaceUI.Cell(columns, "ugc-status", "Git status");
             list = new ListView
             {
                 name = "pending-changes",
-                virtualizationMethod = CollectionVirtualizationMethod.DynamicHeight,
+                virtualizationMethod = CollectionVirtualizationMethod.DynamicHeight, fixedItemHeight = 25,
                 selectionType = SelectionType.Multiple,
                 showAlternatingRowBackgrounds = AlternatingRowBackground.ContentOnly,
-                makeItem = () => new VisualElement(),
+                makeItem = MakeChangeRow,
                 bindItem = Bind
             };
             list.style.flexGrow = 1;
-            changes.Add(list);
-            CreateLocalActions(changes);
+            files.Add(list);
+            empty = WorkspaceUI.Box(files, "ugc-empty");
+            emptyTitle = WorkspaceUI.Cell(empty, "ugc-empty-title");
+            emptyHint = TextLabel();
+            empty.Add(emptyHint);
+            summary = WorkspaceUI.Cell(files, "ugc-footer");
+            summary.name = "summary";
+            selectionLabel = WorkspaceUI.Cell(inspector, "ugc-section", "Selection");
+            selectionDetails = TextLabel();
+            selectionDetails.AddToClassList("ugc-details");
+            inspector.Add(selectionDetails);
+            CreateLocalActions(inspector);
+            selectVisible.RegisterValueChangedCallback(e =>
+            {
+                if (e.newValue) list.SetSelection(Enumerable.Range(0, groups.Count));
+                else list.ClearSelection();
+            });
+            list.selectionChanged += _ => { if (!rebuilding) UpdateSelection(); };
+            if (!string.IsNullOrEmpty(activeTabName) && tabs.Q<Tab>(activeTabName) is Tab previous)
+                tabs.activeTab = previous;
+            tabs.activeTab.tabHeader.AddToClassList("ugc-active");
+            tabs.activeTabChanged += (previousTab, tab) =>
+            {
+                previousTab?.tabHeader.RemoveFromClassList("ugc-active");
+                tab.tabHeader.AddToClassList("ugc-active");
+                activeTabName = tab.name;
+            };
             Render();
         }
 
@@ -93,12 +156,24 @@ namespace UnityGitControl.Editor
             if (review != null && displayedState != state) ClearReview("Repository changed. Start a fresh review.");
             displayedState = state;
             var selected = list.selectedItems.OfType<ChangeGroup>().Select(g => g.Path).ToHashSet();
-            context.text = state == null ? "Repository" : BranchLabel(state) + "   ·   " + state.Root;
-            groups = state?.Groups.Where(g => g.Members.Any(Matches)).ToList() ?? new List<ChangeGroup>();
+            context.text = state == null ? "Repository" : BranchLabel(state);
+            rootName.text = state == null ? "" : Path.GetFileName(state.Root);
+            rootName.tooltip = state?.Root;
+            string search = pathSearch.value ?? "";
+            groups = state?.Groups.Where(g => g.Members.Any(Matches) && g.Members.Any(m =>
+                m.Path.IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                m.OriginalPath?.IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0)).OrderBy(SectionOrder).ToList() ?? new List<ChangeGroup>();
+            sectionCounts.Clear();
+            foreach (var section in groups.GroupBy(Section)) sectionCounts.Add(section.Key, section.Count());
             summary.text = state == null ? RepositorySession.Error ?? "Reading repository…"
                 : state.Groups.Count == 0 ? "Working tree clean"
                 : groups.Count == 0 ? "No changes match this filter"
                 : groups.Count + " of " + state.Groups.Count + " change groups";
+            bool noRows = groups.Count == 0;
+            empty.style.display = noRows ? DisplayStyle.Flex : DisplayStyle.None;
+            list.style.display = noRows ? DisplayStyle.None : DisplayStyle.Flex;
+            emptyTitle.text = state == null ? "Repository status" : state.Groups.Count == 0 ? "Working tree clean" : "No matching files";
+            emptyHint.text = state == null ? summary.text : state.Groups.Count == 0 ? "Saved file changes will appear here." : "Change the status filter or search text.";
             rebuilding = true;
             try
             {
@@ -107,6 +182,7 @@ namespace UnityGitControl.Editor
                 list.SetSelectionWithoutNotify(Enumerable.Range(0, groups.Count).Where(i => selected.Contains(groups[i].Path)));
             }
             finally { rebuilding = false; }
+            UpdateSelection();
         }
 
         private static string BranchLabel(RepositoryState state)
@@ -131,28 +207,104 @@ namespace UnityGitControl.Editor
             }
         }
 
+        private static int SectionOrder(ChangeGroup group)
+        {
+            if (group.Members.Any(m => m.Conflict)) return 0;
+            if (group.Members.Any(m => m.Staged)) return 1;
+            return group.Members.All(m => m.Untracked) ? 3 : 2;
+        }
+
+        private static readonly string[] SectionNames = { "Conflicts", "Staged changes", "Working tree changes", "Untracked files" };
+        private static string Section(ChangeGroup group) => SectionNames[SectionOrder(group)];
+
+        private VisualElement MakeChangeRow()
+        {
+            var row = new VisualElement();
+            var heading = WorkspaceUI.Cell(row, "ugc-group-heading");
+            heading.RegisterCallback<PointerDownEvent>(e => e.StopPropagation());
+            heading.RegisterCallback<PointerUpEvent>(e => e.StopPropagation());
+            var cells = WorkspaceUI.Box(row, "ugc-table-row");
+            var check = new Toggle { tooltip = "Include this group in the selection" };
+            check.AddToClassList("ugc-check");
+            cells.Add(check);
+            check.RegisterValueChangedCallback(e =>
+            {
+                int index = groups.IndexOf((ChangeGroup)row.userData);
+                if (index < 0) return;
+                if (e.newValue) list.AddToSelection(index);
+                else list.RemoveFromSelection(index);
+            });
+            var icon = new Image { scaleMode = ScaleMode.ScaleToFit, pickingMode = PickingMode.Ignore };
+            icon.AddToClassList("ugc-file-icon");
+            cells.Add(icon);
+            WorkspaceUI.Cell(cells, "ugc-primary");
+            WorkspaceUI.Cell(cells, "ugc-status");
+            row.AddManipulator(new ContextualMenuManipulator(e =>
+            {
+                var group = row.userData as ChangeGroup;
+                if (group == null) return;
+                string path = group.Members.Count == 1 ? group.Members[0].Path : group.Path;
+                e.menu.AppendAction("View history", _ => browser.ShowPath(path));
+                if (group.Members.Count > 1)
+                    e.menu.AppendAction("View metadata history", _ => browser.ShowPath(group.Path + ".meta"));
+                e.menu.AppendSeparator();
+                e.menu.AppendAction("Copy repository-relative path", _ => EditorGUIUtility.systemCopyBuffer = path);
+                e.menu.AppendAction("Copy full path", _ => EditorGUIUtility.systemCopyBuffer = Path.GetFullPath(Path.Combine(displayedState.Root, path)));
+            }));
+            return row;
+        }
+
         private void Bind(VisualElement row, int index)
         {
-            row.Clear();
-            row.style.paddingLeft = 6;
-            row.style.paddingTop = 3;
-            row.style.paddingBottom = 3;
             var group = groups[index];
-            var title = TextLabel();
-            title.text = group.Members.Count == 1 ? group.Members[0].Path : group.Path;
-            title.style.unityFontStyleAndWeight = FontStyle.Bold;
-            row.Add(title);
-            foreach (var member in group.Members)
+            row.userData = group;
+            string section = Section(group);
+            var heading = row.Q<Label>(className: "ugc-group-heading");
+            heading.style.display = index == 0 || Section(groups[index - 1]) != section ? DisplayStyle.Flex : DisplayStyle.None;
+            heading.text = section + "  (" + sectionCounts[section] + ")";
+            var check = row.Q<Toggle>();
+            check.userData = group;
+            check.SetValueWithoutNotify(list.selectedIndices.Contains(index));
+            var item = row.Q<Label>(className: "ugc-primary");
+            string prefix = displayedState.ProjectPrefix;
+            string assetPath = group.Path.StartsWith(prefix, StringComparison.Ordinal) ? group.Path.Substring(prefix.Length) : "";
+            var texture = assetPath.StartsWith("Assets/", StringComparison.Ordinal) || assetPath.StartsWith("Packages/", StringComparison.Ordinal)
+                ? AssetDatabase.GetCachedIcon(assetPath) : null;
+            row.Q<Image>().image = texture != null ? texture : EditorGUIUtility.FindTexture("DefaultAsset Icon");
+            string path = group.Members.Count == 1 ? group.Members[0].Path : group.Path;
+            item.text = (path.StartsWith(prefix, StringComparison.Ordinal) ? path.Substring(prefix.Length) : path)
+                + (group.Members.Count > 1 ? "  +meta" : "");
+            row.tooltip = string.Join("\n", group.Members.Select(m => m.Path + "   " + Describe(m)));
+            bool conflict = group.Members.Any(m => m.Conflict);
+            bool staged = group.Members.Any(m => m.Staged);
+            bool changed = group.Members.Any(m => m.Unstaged || m.Untracked);
+            var status = row.Q<Label>(className: "ugc-status");
+            status.text = conflict ? "Conflict" : staged && changed ? "Staged + modified" : staged ? "Staged" :
+                group.Members.All(m => m.Untracked) ? "Untracked" : group.Members.Any(m => m.Unstaged) ? StatusName(group.Members.First(m => m.Unstaged).XY[1]) : "Changed";
+            status.EnableInClassList("ugc-staged", staged && !conflict);
+            status.EnableInClassList("ugc-conflict", conflict);
+        }
+
+        private void UpdateSelection()
+        {
+            var selected = list.selectedItems.OfType<ChangeGroup>().ToList();
+            var keys = selected.Select(g => g.Path).ToHashSet();
+            list.Query<Toggle>().ForEach(t =>
             {
-                var detail = TextLabel();
-                detail.style.marginLeft = 8;
-                string kind = member.Path != group.Path ? "Metadata" : "File";
-                detail.text = kind + "   ·   " + Describe(member);
-                if (member.OriginalPath != null)
-                    detail.text += "   ·   " + member.OriginalPath + " → " + member.Path;
-                detail.tooltip = member.Path + "   [" + member.XY + "]";
-                row.Add(detail);
-            }
+                if (t.userData is ChangeGroup g) t.SetValueWithoutNotify(keys.Contains(g.Path));
+            });
+            var members = selected.SelectMany(g => g.Members);
+            rootVisualElement.Q<Button>("review-Stage").SetEnabled(members.Any(m => m.Untracked || m.Unstaged));
+            rootVisualElement.Q<Button>("review-Unstage").SetEnabled(members.Any(m => m.Staged));
+            rootVisualElement.Q<Button>("review-Commit").SetEnabled(displayedState?.Groups.Any(g => g.Members.Any(m => m.Staged)) == true);
+            selectVisible.SetEnabled(groups?.Count > 0);
+            selectVisible.SetValueWithoutNotify(selected.Count > 0 && selected.Count == groups?.Count);
+            selectVisible.showMixedValue = selected.Count > 0 && selected.Count < groups?.Count;
+            selectionLabel.text = selected.Count == 0 ? "Selection" : selected.Count + (selected.Count == 1 ? " group selected" : " groups selected");
+            selectionDetails.text = selected.Count == 0 ? "Select files to inspect their Git status." :
+                string.Join("\n", selected.Take(3).SelectMany(g => g.Members.Select(m =>
+                    (m.OriginalPath == null ? "" : m.OriginalPath + " → ") + m.Path + "   ·   " + Describe(m)))) +
+                (selected.Count > 3 ? "\n+" + (selected.Count - 3) + " more groups" : "");
         }
 
         private static string Describe(ChangedPath path)
