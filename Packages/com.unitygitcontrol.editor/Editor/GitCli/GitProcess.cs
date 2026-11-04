@@ -12,82 +12,99 @@ namespace UnityGitControl.GitCli
     internal static class GitProcess
     {
         internal static string Run(string directory, string arguments, CancellationToken token, string executable = "git",
-            string input = null, IDictionary<string, string> environment = null, string outputFile = null, bool mergeTool = false, string gitOptions = "")
+            string input = null, IDictionary<string, string> environment = null, string outputFile = null, bool mergeTool = false, string gitOptions = "",
+            bool finishNaturally = false)
         {
             token.ThrowIfCancellationRequested();
             var info = StartInfo(directory, executable, gitOptions + arguments, environment);
             if (mergeTool) info.Arguments = arguments;
-            using (var process = new Process { StartInfo = info })
+            int exitCode;
+            (string output, string error) streams;
+            try
             {
-                try { process.Start(); }
-                catch (Win32Exception ex)
+                if (!finishNaturally && Environment.OSVersion.Platform == PlatformID.Win32NT)
+                    (exitCode, streams) = WindowsReadProcess.Run(info, token, input, outputFile);
+                else
                 {
-                    if (mergeTool) throw new IOException("Cannot start UnityYAMLMerge from the active Editor installation.", ex);
-                    throw new IOException("Cannot start Git. Check that Git for Windows is installed and on the Editor's PATH.", ex);
-                }
-                try
-                {
-                    // Assembly reload can unload the polling worker. Signal the actual process
-                    // synchronously when the Editor disposes the cache.
-                    using var cancellation = token.Register(() => Stop(process));
-                    var output = outputFile == null ? Drain(process.StandardOutput, 32 * 1024 * 1024) : CopyBlob(process.StandardOutput.BaseStream, outputFile);
-                    var error = Drain(process.StandardError, 4096);
-                    using (var stream = process.StandardInput.BaseStream)
-                    {
-                        if (input != null)
-                        {
-                            var bytes = Encoding.UTF8.GetBytes(input);
-                            stream.Write(bytes, 0, bytes.Length);
-                        }
-                    }
-                    var timer = Stopwatch.StartNew();
-                    while (!process.WaitForExit(100) || !output.IsCompleted || !error.IsCompleted)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        if (timer.Elapsed.TotalSeconds >= 60)
-                            throw new IOException("Git timed out. Inspect repository state before retrying. After a transfer, fetch to verify the remote.");
-                        if (process.HasExited) Thread.Sleep(10);
-                    }
-                    if (process.ExitCode != 0)
-                    {
-                        if (mergeTool) throw new IOException("UnityYAMLMerge could not resolve the file (exit " + process.ExitCode + "). Resolve it manually; Git still has the conflict inputs.");
-                        string detail = error.GetAwaiter().GetResult() ?? "";
-                        if (arguments.StartsWith("lfs lock", StringComparison.Ordinal) || arguments.StartsWith("lfs unlock", StringComparison.Ordinal))
-                        {
-                            string reason = detail.ToLowerInvariant();
-                            if (reason.Contains("not implemented") || reason.Contains("does not support") || reason.Contains("locking support") || reason.Contains("501"))
-                                throw new IOException("This endpoint does not support Git LFS locking.");
-                            if (reason.Contains("forbidden") || reason.Contains("authenticat") || reason.Contains("permission") || reason.Contains("credentials") || reason.Contains("401") || reason.Contains("403"))
-                                throw new IOException("LFS access denied. Check the selected remote and authenticate using your Git credentials.");
-                            if (reason.Contains("already locked") || reason.Contains("409"))
-                                throw new IOException("Another lock already exists for this path. Refresh ownership before continuing.");
-                            throw new IOException("LFS lock service unavailable. Check Git LFS, connectivity and the selected remote.");
-                        }
-                        if (detail.Contains("not a git repository"))
-                            throw new IOException("This Unity project is outside a Git working tree. Open a version-controlled project and refresh.");
-                        if (detail.Contains("dubious ownership"))
-                            throw new IOException("Git rejected this repository's ownership. Review its ownership in Git, then refresh.");
-                        if (detail.Contains("UGC_REVIEW_CHANGED")) throw new IOException("Repository changed during commit. A fresh review is required.");
-                        if (detail.Contains("Authentication failed") || detail.Contains("terminal prompts disabled") || detail.Contains("Permission denied"))
-                            throw new IOException("Git authentication or access failed. Authenticate with your Git credential helper or SSH client, then retry.");
-                        if (arguments.StartsWith("push ", StringComparison.Ordinal))
-                            throw new IOException("The remote rejected the update or the connection failed. Fetch and check the remote branch and permissions.");
-                        if (arguments.StartsWith("fetch ", StringComparison.Ordinal) || arguments.StartsWith("ls-remote ", StringComparison.Ordinal))
-                            throw new IOException("Could not read the remote branch. Check connectivity, credentials and the selected remote branch.");
-                        if (arguments.StartsWith("lfs ", StringComparison.Ordinal))
-                            throw new IOException("Git LFS transfer failed. Check the LFS installation, endpoint, credentials and object availability.");
-                        if (detail.Contains("index.lock")) throw new IOException("Git could not lock the index. Wait for the other operation, refresh and review again.");
-                        if (detail.Contains("identity unknown") || detail.Contains("auto-detect email"))
-                            throw new IOException("Set your Git user.name and user.email, then start a fresh review.");
-                        throw new IOException("Git " + arguments.Split(' ')[0] + " failed (exit " + process.ExitCode + "). Check repository state, identity and hook output in a terminal, then review again.");
-                    }
-                    return output.GetAwaiter().GetResult() ?? throw new IOException("Git output exceeded the display limit. Inspect large changes with Git before retrying.");
-                }
-                finally
-                {
-                    Stop(process);
+                    using var process = Process.Start(info);
+                    // Once a write starts, cancellation and time limits cannot release its guards.
+                    // The transport owns network inactivity detection, including Git LFS timeouts.
+                    var io = Exchange(process.StandardInput.BaseStream, process.StandardOutput, process.StandardError, input, outputFile);
+                    process.WaitForExit();
+                    streams = io.GetAwaiter().GetResult();
+                    exitCode = process.ExitCode;
                 }
             }
+            catch (Win32Exception ex)
+            {
+                if (mergeTool) throw new IOException("Cannot start UnityYAMLMerge from the active Editor installation.", ex);
+                throw new IOException("Cannot start Git. Check that Git for Windows is installed and on the Editor's PATH.", ex);
+            }
+            if (exitCode != 0)
+            {
+                if (mergeTool) throw new IOException("UnityYAMLMerge could not resolve the file (exit " + exitCode + "). Resolve it manually; Git still has the conflict inputs.");
+                string detail = streams.error ?? "";
+                if (arguments.StartsWith("lfs lock", StringComparison.Ordinal) || arguments.StartsWith("lfs unlock", StringComparison.Ordinal))
+                {
+                    string reason = detail.ToLowerInvariant();
+                    if (reason.Contains("not implemented") || reason.Contains("does not support") || reason.Contains("locking support") || reason.Contains("501"))
+                        throw new IOException("This endpoint does not support Git LFS locking.");
+                    if (reason.Contains("forbidden") || reason.Contains("authenticat") || reason.Contains("permission") || reason.Contains("credentials") || reason.Contains("401") || reason.Contains("403"))
+                        throw new IOException("LFS access denied. Check the selected remote and authenticate using your Git credentials.");
+                    if (reason.Contains("already locked") || reason.Contains("409"))
+                        throw new IOException("Another lock already exists for this path. Refresh ownership before continuing.");
+                    throw new IOException("LFS lock service unavailable. Check Git LFS, connectivity and the selected remote.");
+                }
+                if (detail.Contains("not a git repository"))
+                    throw new IOException("This Unity project is outside a Git working tree. Open a version-controlled project and refresh.");
+                if (detail.Contains("dubious ownership"))
+                    throw new IOException("Git rejected this repository's ownership. Review its ownership in Git, then refresh.");
+                if (detail.Contains("UGC_REVIEW_CHANGED")) throw new IOException("Repository changed during commit. A fresh review is required.");
+                if (detail.Contains("Authentication failed") || detail.Contains("terminal prompts disabled") || detail.Contains("Permission denied"))
+                    throw new IOException("Git authentication or access failed. Authenticate with your Git credential helper or SSH client, then retry.");
+                if (arguments.StartsWith("push ", StringComparison.Ordinal))
+                    throw new IOException("The remote rejected the update or the connection failed. Fetch and check the remote branch and permissions.");
+                if (arguments.StartsWith("fetch ", StringComparison.Ordinal) || arguments.StartsWith("ls-remote ", StringComparison.Ordinal))
+                    throw new IOException("Could not read the remote branch. Check connectivity, credentials and the selected remote branch.");
+                if (arguments.StartsWith("lfs ", StringComparison.Ordinal))
+                    throw new IOException("Git LFS transfer failed. Check the LFS installation, endpoint, credentials and object availability.");
+                if (detail.Contains("index.lock")) throw new IOException("Git could not lock the index. Wait for the other operation, refresh and review again.");
+                if (detail.Contains("identity unknown") || detail.Contains("auto-detect email"))
+                    throw new IOException("Set your Git user.name and user.email, then start a fresh review.");
+                throw new IOException("Git " + arguments.Split(' ')[0] + " failed (exit " + exitCode + "). Check repository state, identity and hook output in a terminal, then review again.");
+            }
+            return streams.output ?? throw new IOException("Git output exceeded the display limit. Inspect large changes with Git before retrying.");
+        }
+
+        internal static async Task<(string output, string error)> Exchange(Stream stdin, StreamReader stdout, StreamReader stderr,
+            string input, string outputFile)
+        {
+            var output = outputFile == null ? Drain(stdout, 32 * 1024 * 1024) : CopyBlob(stdout.BaseStream, outputFile);
+            var error = Drain(stderr, 4096);
+            try
+            {
+                using (stdin)
+                {
+                    if (input != null)
+                    {
+                        var bytes = Encoding.UTF8.GetBytes(input);
+                        await stdin.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+                    }
+                }
+            }
+            finally { await Task.WhenAll(output, error).ConfigureAwait(false); }
+            return (output.Result, error.Result);
+        }
+
+        internal static string Transfer(string directory, string arguments, string gitOptions = "")
+        {
+            // Supply a fallback for Git HTTP while preserving configured values and URL-specific overrides.
+            // LFS and SSH have their own transport configuration.
+            string HttpSetting(string key, string fallback) => Arg(key + "=" +
+                Run(directory, "config --default=" + fallback + " --get " + key, CancellationToken.None).TrimEnd('\r', '\n'));
+            string options = "-c " + HttpSetting("http.lowSpeedLimit", "1") + " -c " +
+                HttpSetting("http.lowSpeedTime", "120") + " " + gitOptions;
+            return Run(directory, arguments, CancellationToken.None, gitOptions: options, finishNaturally: true);
         }
 
         internal static string Arg(string value)
@@ -126,16 +143,11 @@ namespace UnityGitControl.GitCli
             return info;
         }
 
-        private static void Stop(Process process)
-        {
-            try { if (!process.HasExited) process.Kill(); }
-            catch (InvalidOperationException) { /* Process exited during cleanup. */ }
-        }
-
         private static async Task<string> CopyBlob(Stream stream, string path)
         {
+            using var source = stream;
             using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            await stream.CopyToAsync(file).ConfigureAwait(false);
+            await source.CopyToAsync(file).ConfigureAwait(false);
             return "";
         }
 

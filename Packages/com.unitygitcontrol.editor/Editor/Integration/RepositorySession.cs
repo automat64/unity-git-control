@@ -81,7 +81,7 @@ namespace UnityGitControl.Editor
         {
             string tool = MergeTool;
             return ApplyCheckout(review.Prefix, new[] { review.Path }, "Applying reviewed merge...",
-                () => new YamlConflicts(project, tool).Apply(review));
+                beforeWrite => new YamlConflicts(project, tool).Apply(review, beforeWrite));
         });
 
         internal static Task<string> Pull(SyncComparison expected) => RunExclusive(async project =>
@@ -92,7 +92,7 @@ namespace UnityGitControl.Editor
             if (ready.Behind == 0) return "Already up to date with " + ready.Remote + "/" + ready.Branch + ".";
             var checkout = await Task.Run(() => backend.PrepareCheckout(ready));
             return await ApplyCheckout(ready.Local.ProjectPrefix, checkout.paths, "Applying fast-forward...",
-                () => backend.FastForward(ready, checkout.lfsPaths));
+                beforeWrite => backend.FastForward(ready, checkout.lfsPaths, beforeWrite));
         });
 
         internal static async Task<T> Browse<T>(Func<GitHistory, T> read)
@@ -108,23 +108,51 @@ namespace UnityGitControl.Editor
             var git = new BranchCheckout(project);
             var checkout = await Task.Run(() => git.Prepare(expected, target));
             return await ApplyCheckout(expected.Local.ProjectPrefix, checkout.paths, "Switching to " + target.Name + "...",
-                () => git.Apply(expected, target, checkout.lfsPaths));
+                beforeWrite => git.Apply(expected, target, checkout.lfsPaths, beforeWrite));
         });
 
-        private static async Task<string> ApplyCheckout(string prefix, string[] paths, string message, Func<string> apply)
+        internal static async Task<string> ApplyCheckout(string prefix, string[] paths, string message, Func<Action, string> apply)
         {
             CheckoutSafety.CheckEditor(prefix, paths);
-            AssetDatabase.DisallowAutoRefresh();
+            var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var permission = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var worker = Task.Run(() => apply(() =>
+            {
+                ready.SetResult(true);
+                if (!permission.Task.GetAwaiter().GetResult()) throw new OperationCanceledException();
+            }));
+
+            // Preparation can fail before reaching the worktree write.
+            if (await Task.WhenAny(worker, ready.Task) == worker) return await worker;
+            bool suppressing = false, writing = false;
             try
             {
+                AssetDatabase.DisallowAutoRefresh();
+                suppressing = true;
                 EditorUtility.DisplayProgressBar("Unity Git Control", message, 0.5f);
-                return await Task.Run(apply);
+                CheckoutSafety.CheckEditor(prefix, paths);
+                writing = true;
+                permission.SetResult(true);
+                // Git stays on the worker. The Editor must not pump another callback from
+                // this check through disk replacement, lock cleanup, and the asset refresh.
+                return worker.GetAwaiter().GetResult();
             }
             finally
             {
-                EditorUtility.ClearProgressBar();
-                AssetDatabase.AllowAutoRefresh();
-                AssetDatabase.Refresh();
+                try
+                {
+                    if (permission.TrySetResult(false))
+                    {
+                        try { await worker; } // Let the worker release any preparation locks.
+                        catch (OperationCanceledException) { }
+                    }
+                }
+                finally
+                {
+                    EditorUtility.ClearProgressBar();
+                    if (suppressing) AssetDatabase.AllowAutoRefresh();
+                    if (writing) AssetDatabase.Refresh();
+                }
             }
         }
 

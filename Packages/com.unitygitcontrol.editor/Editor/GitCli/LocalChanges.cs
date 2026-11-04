@@ -14,7 +14,7 @@ namespace UnityGitControl.GitCli
 
         private string Git(string args, CancellationToken token, string input = null,
             Dictionary<string, string> env = null) =>
-            GitProcess.Run(project, args, token, input: input, environment: env);
+            GitProcess.Run(project, args, token, input: input, environment: env, finishNaturally: env != null);
 
         private string IndexPath(CancellationToken token) =>
             Git("rev-parse --path-format=absolute --git-path index", token).TrimEnd('\r', '\n');
@@ -56,7 +56,7 @@ namespace UnityGitControl.GitCli
                     affected.Add(path.OriginalPath);
             }
             string headTree = state.Head == "(initial)"
-                ? Git("hash-object -w -t tree --stdin", token, "").Trim() : state.Head;
+                ? GitProcess.Run(project, "hash-object -w -t tree --stdin", token, input: "", finishNaturally: true).Trim() : state.Head;
             if (action == LocalAction.Commit)
                 baseTree = headTree;
             else
@@ -64,7 +64,7 @@ namespace UnityGitControl.GitCli
                 if (affected.Count == 0) throw new IOException("Select changes that can be " + (action == LocalAction.Stage ? "staged." : "unstaged."));
                 string command = action == LocalAction.Stage ? "add -A" : "restore --staged --source=" + headTree;
                 GitProcess.Run(state.Root, isolated + command + " --pathspec-from-file=- --pathspec-file-nul", token,
-                    input: string.Join("\0", affected) + "\0", environment: env);
+                    input: string.Join("\0", affected) + "\0", environment: env, finishNaturally: true);
             }
             string after = Git(isolated + "write-tree", token, env: env).Trim();
             string endpoints = baseTree + " " + after + " --";
@@ -110,10 +110,10 @@ namespace UnityGitControl.GitCli
             }
             try
             {
-                string hooks = Git("rev-parse --path-format=absolute --git-path hooks", token).TrimEnd('\r', '\n');
+                string hooks = Git("rev-parse --path-format=absolute --git-path hooks", CancellationToken.None).TrimEnd('\r', '\n');
                 if (File.Exists(Path.Combine(hooks, "post-index-change")))
-                    GitProcess.Run(review.Root, "hook run post-index-change -- 0 0", token);
-                GitProcess.Run(review.Root, "diff --cached --quiet --no-ext-diff --ignore-submodules=none " + review.After + " --", token);
+                    GitProcess.Run(review.Root, "hook run post-index-change -- 0 0", CancellationToken.None, finishNaturally: true);
+                GitProcess.Run(review.Root, "diff --cached --quiet --no-ext-diff --ignore-submodules=none " + review.After + " --", CancellationToken.None);
             }
             catch (IOException ex)
             {

@@ -23,7 +23,7 @@ namespace UnityGitControl.GitCli
         {
             string options = "-c " + GitProcess.Arg("remote.lfspushdefault=" + remote) + " -c " +
                 GitProcess.Arg("branch." + branch + ".pushRemote=" + remote) + " ";
-            return GitProcess.Run(root, args, CancellationToken.None, gitOptions: options);
+            return GitProcess.Transfer(root, args, gitOptions: options);
         }
         public string[] Remotes() => Git(project, "remote").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
 

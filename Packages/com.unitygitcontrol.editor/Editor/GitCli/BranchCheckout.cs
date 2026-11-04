@@ -79,7 +79,10 @@ namespace UnityGitControl.GitCli
             }
         }
 
-        public string Apply(BranchSnapshot snapshot, BranchRef target, string[] lfsPaths)
+        public string Apply(BranchSnapshot snapshot, BranchRef target, string[] lfsPaths) =>
+            Apply(snapshot, target, lfsPaths, () => { });
+
+        internal string Apply(BranchSnapshot snapshot, BranchRef target, string[] lfsPaths, Action beforeWrite)
         {
             string root = snapshot.Local.Root;
             RequireCurrent(snapshot, target);
@@ -96,10 +99,11 @@ namespace UnityGitControl.GitCli
                 input.Flush();
                 Expect(guard, "start: ok");
                 Expect(guard, "prepare: ok");
+                beforeWrite();
                 RequireCurrent(snapshot, target);
                 try
                 {
-                    Git(root, "-c filter.lfs.required=true switch --no-guess --no-recurse-submodules --no-overwrite-ignore -- " + Arg(target.Name));
+                    Run(root, "-c filter.lfs.required=true switch --no-guess --no-recurse-submodules --no-overwrite-ignore -- " + Arg(target.Name), CancellationToken.None, finishNaturally: true);
                 }
                 catch (IOException ex)
                 {
@@ -109,7 +113,7 @@ namespace UnityGitControl.GitCli
             finally
             {
                 guard.StandardInput.Close();
-                if (!guard.WaitForExit(5000)) { guard.Kill(); guard.WaitForExit(); }
+                guard.WaitForExit();
             }
             var actual = history.Branches().Local;
             if (actual.Branch != target.Name || actual.Head != target.Tip)

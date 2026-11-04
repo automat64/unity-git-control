@@ -22,8 +22,8 @@ namespace UnityGitControl.GitCli
             reader = new GitStatusReader(project);
         }
 
-        private static string Git(string root, string args, string input = null) =>
-            GitProcess.Run(root, args, CancellationToken.None, input: input).TrimEnd('\r', '\n');
+        private static string Git(string root, string args, string input = null, bool finishNaturally = false) =>
+            GitProcess.Run(root, args, CancellationToken.None, input: input, finishNaturally: finishNaturally).TrimEnd('\r', '\n');
 
         public SyncComparison Inspect(string remote = null, string branch = null)
         {
@@ -110,7 +110,7 @@ namespace UnityGitControl.GitCli
         {
             var c = Current(expected);
             string refspec = "+refs/heads/" + c.Branch + ":" + c.TrackingRef;
-            Git(c.Local.Root, "fetch --no-tags --no-prune --no-recurse-submodules --refmap= -- " + Arg(c.Remote) + " " + Arg(refspec));
+            Transfer(c.Local.Root, "fetch --no-tags --no-prune --no-recurse-submodules --refmap= -- " + Arg(c.Remote) + " " + Arg(refspec));
             return Current(expected);
         }
 
@@ -131,11 +131,11 @@ namespace UnityGitControl.GitCli
                     .Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
                 if (LfsPaths(c.Local.Root, c.Local.Head, files).Length != 0)
                 {
-                    Git(c.Local.Root, "lfs push " + Arg(c.Remote) + " " + c.Local.Head);
+                    Transfer(c.Local.Root, "lfs push " + Arg(c.Remote) + " " + c.Local.Head);
                     if (Current(expected).Tip != expected.Tip)
                         throw new IOException("The remote-tracking tip changed during LFS upload. Inspect the target again.");
                 }
-                Git(c.Local.Root, "push --porcelain --no-force --no-follow-tags --recurse-submodules=no -- " +
+                Transfer(c.Local.Root, "push --porcelain --no-force --no-follow-tags --recurse-submodules=no -- " +
                     Arg(c.Remote) + " " + Arg(c.Local.Head + ":" + dest));
             }
             catch (IOException ex)
@@ -143,7 +143,7 @@ namespace UnityGitControl.GitCli
                 throw new IOException("Push did not confirm synchronization. Local commit " + shortHead + " is preserved. " + ex.Message, ex);
             }
             string remoteHead;
-            try { remoteHead = Git(c.Local.Root, "ls-remote --refs -- " + Arg(c.Remote) + " " + Arg(dest)); }
+            try { remoteHead = Transfer(c.Local.Root, "ls-remote --refs -- " + Arg(c.Remote) + " " + Arg(dest)).TrimEnd('\r', '\n'); }
             catch (IOException ex) { throw new IOException("Push returned success, but remote verification failed. Fetch to check its result.", ex); }
             if (remoteHead != c.Local.Head + "\t" + dest) throw new IOException("The remote tip differs after push. Fetch to reconcile.");
             return "Pushed " + shortHead + " to " + c.Remote + "/" + c.Branch + ".";
@@ -180,29 +180,33 @@ namespace UnityGitControl.GitCli
             if (lfsPaths.Length != 0)
             {
                 RequireLfsFilter(c.Local.Root);
-                Git(c.Local.Root, "lfs fetch " + Arg(c.Remote) + " " + c.Tip);
+                Transfer(c.Local.Root, "lfs fetch " + Arg(c.Remote) + " " + c.Tip);
             }
             return (paths, lfsPaths);
         }
 
-        public string FastForward(SyncComparison prepared, string[] lfsPaths)
+        public string FastForward(SyncComparison prepared, string[] lfsPaths) =>
+            FastForward(prepared, lfsPaths, () => { });
+
+        internal string FastForward(SyncComparison prepared, string[] lfsPaths, Action beforeWrite)
         {
+            beforeWrite();
             var c = Current(prepared);
             RequireClean(c);
             if (c.Tip == null || c.Tip != prepared.Tip || c.Ahead != 0 || c.Behind == 0)
                 throw new IOException("The reviewed fast-forward is no longer available. Fetch and inspect again.");
             try
             {
-                Git(c.Local.Root, "-c filter.lfs.required=true merge --ff-only --no-autostash --no-squash --commit --no-edit --no-overwrite-ignore -- " + c.Tip);
+                Git(c.Local.Root, "-c filter.lfs.required=true merge --ff-only --no-autostash --no-squash --commit --no-edit --no-overwrite-ignore -- " + c.Tip, finishNaturally: true);
             }
             catch (IOException ex)
             {
                 throw new IOException("Fast-forward checkout did not finish cleanly. Inspect HEAD and Changes before retrying.", ex);
             }
             var actual = reader.Read(CancellationToken.None);
-            if (actual.Branch != c.Local.Branch || actual.Head != c.Tip)
+            if (actual.Branch != prepared.Local.Branch || actual.Head != prepared.Tip)
                 throw new IOException("Git returned from pull but HEAD differs. Inspect history and Changes before retrying.");
-            VerifyHydrated(c.Local.Root, lfsPaths);
+            VerifyHydrated(prepared.Local.Root, lfsPaths);
             return "Fast-forwarded " + actual.Branch + " to " + actual.Head.Substring(0, 8) + ".";
         }
     }

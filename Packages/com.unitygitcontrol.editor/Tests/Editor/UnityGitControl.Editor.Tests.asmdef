@@ -1,0 +1,7 @@
+{
+  "name": "UnityGitControl.Editor.Tests",
+  "references": ["UnityGitControl.Core", "UnityGitControl.GitCli", "UnityGitControl.Editor"],
+  "includePlatforms": ["Editor"],
+  "optionalUnityReferences": ["TestAssemblies"],
+  "autoReferenced": false
+}

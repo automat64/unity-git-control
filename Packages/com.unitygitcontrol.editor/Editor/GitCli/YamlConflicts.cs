@@ -84,7 +84,7 @@ namespace UnityGitControl.GitCli
                     ReadYaml(input);
                 }
                 GitProcess.Run(temp, "merge -h --fallback none -o conflicts.txt 1" + ext + " 3" + ext + " 2" + ext + " merged" + ext,
-                    CancellationToken.None, tool, mergeTool: true);
+                    CancellationToken.None, tool, mergeTool: true, finishNaturally: true);
                 string output = ReadYaml(Path.Combine(temp, "merged" + ext));
                 return new ConflictReview(state, path, stages, working, details, output);
             }
@@ -104,7 +104,9 @@ namespace UnityGitControl.GitCli
             finally { Directory.Delete(temp, true); }
         }
 
-        public string Apply(ConflictReview review)
+        public string Apply(ConflictReview review) => Apply(review, () => { });
+
+        internal string Apply(ConflictReview review, Action beforeWrite)
         {
             if (review?.Output == null || !IsYaml(review.Output)) throw new IOException("A clean merge preview is required.");
             var state = State();
@@ -124,18 +126,19 @@ namespace UnityGitControl.GitCli
             {
                 if (Stages(root, review.Path) != review.Stages || Hash(file) != review.WorkingHash) throw Stale();
                 File.WriteAllText(candidate, review.Output, Utf8);
-                string oid = Git(root, "hash-object -w " + GitProcess.Arg("--path=" + review.Path) + " -- " + GitProcess.Arg(candidate)).Trim();
+                string oid = GitProcess.Run(root, "hash-object -w " + GitProcess.Arg("--path=" + review.Path) + " -- " + GitProcess.Arg(candidate), CancellationToken.None, finishNaturally: true).Trim();
                 File.Copy(index, scratch);
                 string options = "-c " + GitProcess.Arg("core.hooksPath=" + scratch + ".no-hooks") + " ";
                 GitProcess.Run(root, options + "update-index --add --cacheinfo " + GitProcess.Arg(mode + "," + oid + "," + review.Path),
-                    CancellationToken.None, environment: env);
+                    CancellationToken.None, environment: env, finishNaturally: true);
                 string stagedEntry = GitProcess.Run(root, "ls-files --stage -z -- " + arg, CancellationToken.None, environment: env);
                 expectedEntry = mode + " " + oid + " 0\t" + review.Path + "\0";
                 if (stagedEntry != expectedEntry) throw Stale();
+                candidateHash = Hash(candidate);
+                beforeWrite();
                 var last = State();
                 if (last.Branch != review.Branch || last.Head != review.Head || last.Operation != review.Operation ||
                     Hash(WorktreeFile.Resolve(root, review.Path)) != review.WorkingHash) throw Stale();
-                candidateHash = Hash(candidate);
                 File.Replace(candidate, file, backup);
                 replaced = true;
                 if (Hash(backup) != review.WorkingHash || Hash(file) != candidateHash) throw Stale();
@@ -154,7 +157,7 @@ namespace UnityGitControl.GitCli
             try
             {
                 string hooks = Git(root, "rev-parse --path-format=absolute --git-path hooks").TrimEnd('\r', '\n');
-                if (File.Exists(Path.Combine(hooks, "post-index-change"))) Git(root, "hook run post-index-change -- 0 0");
+                if (File.Exists(Path.Combine(hooks, "post-index-change"))) GitProcess.Run(root, "hook run post-index-change -- 0 0", CancellationToken.None, finishNaturally: true);
                 if (Git(root, "ls-files --stage -z -- " + arg) != expectedEntry || Hash(file) != candidateHash)
                     throw Stale();
             }
