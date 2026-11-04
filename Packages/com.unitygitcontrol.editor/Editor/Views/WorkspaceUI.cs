@@ -31,6 +31,8 @@ namespace UnityGitControl.Editor
                     case "sync-tab":
                         Line(2, 5, 13, 5); Line(10, 2, 13, 5); Line(10, 8, 13, 5);
                         Line(14, 11, 3, 11); Line(6, 8, 3, 11); Line(6, 14, 3, 11); break;
+                    case "locks-tab":
+                        Circle(8, 6, 3); Line(3, 8, 13, 8); Line(13, 8, 13, 14); Line(13, 14, 3, 14); Line(3, 14, 3, 8); break;
                     case "history-tab":
                         Circle(8, 8, 6); Line(8, 4, 8, 8); Line(8, 8, 11, 10); break;
                     case "branches-tab":

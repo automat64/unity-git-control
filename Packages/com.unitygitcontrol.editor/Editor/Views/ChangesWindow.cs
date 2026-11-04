@@ -60,6 +60,7 @@ namespace UnityGitControl.Editor
             tabs.Add(changes);
             CreateSyncTab(tabs);
             browser = new HistoryBranchTabs(tabs);
+            CreateLocks(tabs);
             foreach (var tab in tabs.Query<Tab>().ToList())
                 tab.tabHeader.Insert(0, WorkspaceUI.NavIcon(tab.name));
 
@@ -123,6 +124,7 @@ namespace UnityGitControl.Editor
             selectionDetails = TextLabel();
             selectionDetails.AddToClassList("ugc-details");
             inspector.Add(selectionDetails);
+            CreateConflictPanel(inspector);
             CreateLocalActions(inspector);
             selectVisible.RegisterValueChangedCallback(e =>
             {
@@ -294,6 +296,7 @@ namespace UnityGitControl.Editor
                 if (t.userData is ChangeGroup g) t.SetValueWithoutNotify(keys.Contains(g.Path));
             });
             var members = selected.SelectMany(g => g.Members);
+            SetConflictPaths(members.Where(m => m.Conflict).Select(m => m.Path).ToList());
             rootVisualElement.Q<Button>("review-Stage").SetEnabled(members.Any(m => m.Untracked || m.Unstaged));
             rootVisualElement.Q<Button>("review-Unstage").SetEnabled(members.Any(m => m.Staged));
             rootVisualElement.Q<Button>("review-Commit").SetEnabled(displayedState?.Groups.Any(g => g.Members.Any(m => m.Staged)) == true);

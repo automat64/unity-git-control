@@ -12,15 +12,17 @@ namespace UnityGitControl.GitCli
     internal static class GitProcess
     {
         internal static string Run(string directory, string arguments, CancellationToken token, string executable = "git",
-            string input = null, IDictionary<string, string> environment = null)
+            string input = null, IDictionary<string, string> environment = null, string outputFile = null, bool mergeTool = false, string gitOptions = "")
         {
             token.ThrowIfCancellationRequested();
-            var info = StartInfo(directory, executable, arguments, environment);
+            var info = StartInfo(directory, executable, gitOptions + arguments, environment);
+            if (mergeTool) info.Arguments = arguments;
             using (var process = new Process { StartInfo = info })
             {
                 try { process.Start(); }
                 catch (Win32Exception ex)
                 {
+                    if (mergeTool) throw new IOException("Cannot start UnityYAMLMerge from the active Editor installation.", ex);
                     throw new IOException("Cannot start Git. Check that Git for Windows is installed and on the Editor's PATH.", ex);
                 }
                 try
@@ -28,7 +30,7 @@ namespace UnityGitControl.GitCli
                     // Assembly reload can unload the polling worker. Signal the actual process
                     // synchronously when the Editor disposes the cache.
                     using var cancellation = token.Register(() => Stop(process));
-                    var output = Drain(process.StandardOutput, 32 * 1024 * 1024);
+                    var output = outputFile == null ? Drain(process.StandardOutput, 32 * 1024 * 1024) : CopyBlob(process.StandardOutput.BaseStream, outputFile);
                     var error = Drain(process.StandardError, 4096);
                     using (var stream = process.StandardInput.BaseStream)
                     {
@@ -48,7 +50,19 @@ namespace UnityGitControl.GitCli
                     }
                     if (process.ExitCode != 0)
                     {
+                        if (mergeTool) throw new IOException("UnityYAMLMerge could not resolve the file (exit " + process.ExitCode + "). Resolve it manually; Git still has the conflict inputs.");
                         string detail = error.GetAwaiter().GetResult() ?? "";
+                        if (arguments.StartsWith("lfs lock", StringComparison.Ordinal) || arguments.StartsWith("lfs unlock", StringComparison.Ordinal))
+                        {
+                            string reason = detail.ToLowerInvariant();
+                            if (reason.Contains("not implemented") || reason.Contains("does not support") || reason.Contains("locking support") || reason.Contains("501"))
+                                throw new IOException("This endpoint does not support Git LFS locking.");
+                            if (reason.Contains("forbidden") || reason.Contains("authenticat") || reason.Contains("permission") || reason.Contains("credentials") || reason.Contains("401") || reason.Contains("403"))
+                                throw new IOException("LFS access denied. Check the selected remote and authenticate using your Git credentials.");
+                            if (reason.Contains("already locked") || reason.Contains("409"))
+                                throw new IOException("Another lock already exists for this path. Refresh ownership before continuing.");
+                            throw new IOException("LFS lock service unavailable. Check Git LFS, connectivity and the selected remote.");
+                        }
                         if (detail.Contains("not a git repository"))
                             throw new IOException("This Unity project is outside a Git working tree. Open a version-controlled project and refresh.");
                         if (detail.Contains("dubious ownership"))
@@ -116,6 +130,13 @@ namespace UnityGitControl.GitCli
         {
             try { if (!process.HasExited) process.Kill(); }
             catch (InvalidOperationException) { /* Process exited during cleanup. */ }
+        }
+
+        private static async Task<string> CopyBlob(Stream stream, string path)
+        {
+            using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            await stream.CopyToAsync(file).ConfigureAwait(false);
+            return "";
         }
 
         private static async Task<string> Drain(StreamReader stream, int limit)

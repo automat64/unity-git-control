@@ -22,6 +22,19 @@ namespace UnityGitControl.Editor
         private static int windows;
         private static double nextTick;
         private static readonly Dictionary<string, string> badges = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, string> lockBadges = new Dictionary<string, string>(StringComparer.Ordinal);
+        internal static LockSnapshot Locks { get; private set; }
+        internal static void SetLocks(LockSnapshot snapshot)
+        {
+            Locks = snapshot;
+            lockBadges.Clear();
+            if (snapshot != null && State != null && State.Root == snapshot.Root && State.Branch == snapshot.Branch)
+                foreach (var item in snapshot.Locks)
+                    if (item.Path.StartsWith(State.ProjectPrefix, StringComparison.Ordinal))
+                        lockBadges[item.Path.Substring(State.ProjectPrefix.Length)] = item.Mine ? "L" : "L*";
+            EditorApplication.RepaintProjectWindow();
+        }
+
         private static GUIStyle badgeStyle;
         internal static event Action Changed;
         internal static RepositoryState State => cache?.State;
@@ -49,6 +62,27 @@ namespace UnityGitControl.Editor
 
         internal static Task<T> RunSync<T>(Func<RemoteSync, T> operation) =>
             RunExclusive(project => Task.Run(() => operation(sync ??= new RemoteSync(project))));
+
+        internal static Task<T> RunLocks<T>(Func<LfsLocks, T> operation) =>
+            RunExclusive(project => Task.Run(() => operation(new LfsLocks(project))));
+
+        internal static Task<T> RunLockRules<T>(Func<LockRules, T> operation) =>
+            RunExclusive(project => Task.Run(() => operation(new LockRules(project))));
+
+        private static string MergeTool => Path.Combine(EditorApplication.applicationContentsPath, "Tools", "UnityYAMLMerge.exe");
+
+        internal static Task<ConflictReview> InspectConflict(string path) => RunExclusive(project =>
+        {
+            string tool = MergeTool;
+            return Task.Run(() => new YamlConflicts(project, tool).Review(path));
+        });
+
+        internal static Task<string> ResolveConflict(ConflictReview review) => RunExclusive(project =>
+        {
+            string tool = MergeTool;
+            return ApplyCheckout(review.Prefix, new[] { review.Path }, "Applying reviewed merge...",
+                () => new YamlConflicts(project, tool).Apply(review));
+        });
 
         internal static Task<string> Pull(SyncComparison expected) => RunExclusive(async project =>
         {
@@ -123,6 +157,7 @@ namespace UnityGitControl.Editor
             double now = EditorApplication.timeSinceStartup;
             if (now < nextTick || Busy) return;
             nextTick = now + 0.2;
+            if (Locks != null && DateTime.UtcNow - Locks.CheckedUtc >= TimeSpan.FromMinutes(2)) SetLocks(null);
             if (windows == 0 && !(VersionControlManager.activeVersionControlObject is FeasibilityProvider))
             {
                 if (cache != null) Stop();
@@ -149,16 +184,21 @@ namespace UnityGitControl.Editor
                 foreach (var group in State.Groups)
                     if (group.Path.StartsWith(State.ProjectPrefix, StringComparison.Ordinal))
                         badges[group.Path.Substring(State.ProjectPrefix.Length)] = Badge(group);
+            if (Locks != null && (State?.Root != Locks.Root || State.Branch != Locks.Branch)) SetLocks(null);
             Changed?.Invoke();
             EditorApplication.RepaintProjectWindow();
         }
 
         private static void Draw(string guid, Rect rect)
         {
-            if (badges.Count == 0 || Event.current.type != EventType.Repaint ||
-                !badges.TryGetValue(AssetDatabase.GUIDToAssetPath(guid), out string badge)) return;
+            if ((badges.Count == 0 && lockBadges.Count == 0) || Event.current.type != EventType.Repaint) return;
+            string path = AssetDatabase.GUIDToAssetPath(guid);
+            badges.TryGetValue(path, out string badge);
+            lockBadges.TryGetValue(path, out string ownership);
+            if (badge == null && ownership == null) return;
+            if (ownership != null && badge != "!") badge = (badge ?? "") + " " + ownership;
             badgeStyle ??= new GUIStyle(EditorStyles.miniBoldLabel) { alignment = TextAnchor.MiddleRight };
-            GUI.Label(new Rect(rect.xMax - 22, rect.y, 21, 16), badge, badgeStyle);
+            GUI.Label(new Rect(rect.xMax - 38, rect.y, 37, 16), badge, badgeStyle);
         }
 
         private static string Badge(ChangeGroup group)
@@ -177,6 +217,7 @@ namespace UnityGitControl.Editor
         {
             cache?.Dispose();
             cache = null;
+            SetLocks(null);
             badges.Clear();
             EditorApplication.RepaintProjectWindow();
         }
