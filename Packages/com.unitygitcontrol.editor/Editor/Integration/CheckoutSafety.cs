@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEditor;
+using UnityEditor.PackageManager;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -27,10 +28,19 @@ namespace UnityGitControl.Editor
             {
                 if (!EditorUtility.IsPersistent(asset) || !EditorUtility.IsDirty(asset)) continue;
                 string path = AssetDatabase.GetAssetPath(asset);
-                if (path.StartsWith("Assets/", StringComparison.Ordinal) || path.StartsWith("Packages/", StringComparison.Ordinal)
+                if (path.StartsWith("Assets/", StringComparison.Ordinal) || IsEditablePackageAsset(path)
                     || path.StartsWith("ProjectSettings/", StringComparison.Ordinal))
                     throw new InvalidOperationException("Save or discard unsaved asset changes before checkout: " + path);
             }
+        }
+
+        private static bool IsEditablePackageAsset(string path)
+        {
+            if (!path.StartsWith("Packages/", StringComparison.Ordinal)) return false;
+            // Unity can dirty cached shaders during import. Their package sources are read-only.
+            var source = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path)?.source;
+            return source != PackageSource.BuiltIn && source != PackageSource.Registry
+                && source != PackageSource.Git && source != PackageSource.LocalTarball;
         }
     }
 }
