@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using UnityEditor;
-using UnityEditor.VersionControl;
+using VersionControlManager = UnityEditor.VersionControl.VersionControlManager;
 using UnityEngine;
 using UnityGitControl.Core;
 using UnityGitControl.GitCli;
@@ -13,9 +15,12 @@ namespace UnityGitControl.Editor
     internal static class RepositorySession
     {
         private static RepositoryCache cache;
+        private static readonly SemaphoreSlim lane = new SemaphoreSlim(1);
+        internal static bool Busy { get; private set; }
         private static int windows;
         private static double nextTick;
-        private static readonly HashSet<string> badges = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, string> badges = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static GUIStyle badgeStyle;
         internal static event Action Changed;
         internal static RepositoryState State => cache?.State;
         internal static string Error => cache?.Error;
@@ -28,17 +33,43 @@ namespace UnityGitControl.Editor
             EditorApplication.projectWindowItemOnGUI += Draw;
             AssemblyReloadEvents.beforeAssemblyReload += Shutdown;
             EditorApplication.quitting += Shutdown;
+            EditorApplication.wantsToQuit += CanQuit;
         }
 
         internal static void Open() { windows++; Refresh(); }
         internal static void Close() { windows--; }
         internal static void Refresh() => cache?.Invalidate();
         private static void FocusChanged(bool focused) { if (focused) Refresh(); }
+        private static bool CanQuit() => !Busy;
+
+        internal static async Task<T> RunLocal<T>(Func<LocalChanges, T> operation)
+        {
+            if (Busy || EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
+                throw new InvalidOperationException("Wait for Edit Mode and for the current Git operation, import or compilation to finish.");
+            string project = Directory.GetParent(Application.dataPath).FullName;
+            Busy = true;
+            EditorApplication.LockReloadAssemblies();
+            try
+            {
+                return await Task.Run(() =>
+                {
+                    lane.Wait();
+                    try { return operation(new LocalChanges(project)); }
+                    finally { lane.Release(); }
+                });
+            }
+            finally
+            {
+                Busy = false;
+                Refresh();
+                EditorApplication.UnlockReloadAssemblies();
+            }
+        }
 
         private static void Tick()
         {
             double now = EditorApplication.timeSinceStartup;
-            if (now < nextTick) return;
+            if (now < nextTick || Busy) return;
             nextTick = now + 0.2;
             if (windows == 0 && !(VersionControlManager.activeVersionControlObject is FeasibilityProvider))
             {
@@ -48,7 +79,12 @@ namespace UnityGitControl.Editor
             if (cache == null)
             {
                 var reader = new GitStatusReader(Directory.GetParent(Application.dataPath).FullName);
-                cache = new RepositoryCache(reader.Read);
+                cache = new RepositoryCache(token =>
+                {
+                    lane.Wait(token);
+                    try { return reader.Read(token); }
+                    finally { lane.Release(); }
+                });
                 cache.Changed += Publish;
             }
             cache.Tick(now);
@@ -60,16 +96,29 @@ namespace UnityGitControl.Editor
             if (State != null)
                 foreach (var group in State.Groups)
                     if (group.Path.StartsWith(State.ProjectPrefix, StringComparison.Ordinal))
-                        badges.Add(group.Path.Substring(State.ProjectPrefix.Length));
+                        badges[group.Path.Substring(State.ProjectPrefix.Length)] = Badge(group);
             Changed?.Invoke();
             EditorApplication.RepaintProjectWindow();
         }
 
         private static void Draw(string guid, Rect rect)
         {
-            if (badges.Count != 0 && Event.current.type == EventType.Repaint &&
-                badges.Contains(AssetDatabase.GUIDToAssetPath(guid)))
-                EditorGUI.DrawRect(new Rect(rect.xMax - 8, rect.y, 7, 7), Color.yellow);
+            if (badges.Count == 0 || Event.current.type != EventType.Repaint ||
+                !badges.TryGetValue(AssetDatabase.GUIDToAssetPath(guid), out string badge)) return;
+            badgeStyle ??= new GUIStyle(EditorStyles.miniBoldLabel) { alignment = TextAnchor.MiddleRight };
+            GUI.Label(new Rect(rect.xMax - 22, rect.y, 21, 16), badge, badgeStyle);
+        }
+
+        private static string Badge(ChangeGroup group)
+        {
+            bool staged = false, modified = false;
+            foreach (var path in group.Members)
+            {
+                if (path.Conflict) return "!";
+                staged |= path.Staged;
+                modified |= path.Unstaged || path.Untracked;
+            }
+            return staged ? (modified ? "S*" : "S") : "*";
         }
 
         private static void Stop()
@@ -88,6 +137,7 @@ namespace UnityGitControl.Editor
             EditorApplication.projectWindowItemOnGUI -= Draw;
             AssemblyReloadEvents.beforeAssemblyReload -= Shutdown;
             EditorApplication.quitting -= Shutdown;
+            EditorApplication.wantsToQuit -= CanQuit;
             Stop();
         }
     }

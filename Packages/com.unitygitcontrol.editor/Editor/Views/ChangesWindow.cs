@@ -9,7 +9,7 @@ using UnityGitControl.Core;
 
 namespace UnityGitControl.Editor
 {
-    public sealed class ChangesWindow : EditorWindow
+    public sealed partial class ChangesWindow : EditorWindow
     {
         private enum Filter { All, Staged, Unstaged, Untracked, Conflicts }
         private Filter filter;
@@ -28,6 +28,7 @@ namespace UnityGitControl.Editor
 
         private void OnDisable()
         {
+            viewVersion++;
             RepositorySession.Changed -= Render;
             RepositorySession.Close();
         }
@@ -44,7 +45,12 @@ namespace UnityGitControl.Editor
             var toolbar = new Toolbar();
             toolbar.Add(new ToolbarButton(RepositorySession.Refresh) { text = "Refresh" });
             var filterField = new EnumField(filter) { tooltip = "Show groups containing a matching path" };
-            filterField.RegisterValueChangedCallback(e => { filter = (Filter)e.newValue; Render(); });
+            filterField.RegisterValueChangedCallback(e =>
+            {
+                if (review != null) ClearReview("Filter changed. Start a fresh review.");
+                filter = (Filter)e.newValue;
+                Render();
+            });
             toolbar.Add(filterField);
             changes.Add(toolbar);
             context = TextLabel();
@@ -61,13 +67,14 @@ namespace UnityGitControl.Editor
             {
                 name = "pending-changes",
                 virtualizationMethod = CollectionVirtualizationMethod.DynamicHeight,
-                selectionType = SelectionType.None,
+                selectionType = SelectionType.Multiple,
                 showAlternatingRowBackgrounds = AlternatingRowBackground.ContentOnly,
                 makeItem = () => new VisualElement(),
                 bindItem = Bind
             };
             list.style.flexGrow = 1;
             changes.Add(list);
+            CreateLocalActions(changes);
             Render();
         }
 
@@ -82,14 +89,23 @@ namespace UnityGitControl.Editor
         {
             if (list == null) return;
             var state = RepositorySession.State;
+            if (review != null && displayedState != state) ClearReview("Repository changed. Start a fresh review.");
+            displayedState = state;
+            var selected = list.selectedItems.OfType<ChangeGroup>().Select(g => g.Path).ToHashSet();
             context.text = state == null ? "Repository" : BranchLabel(state) + "   ·   " + state.Root;
             groups = state?.Groups.Where(g => g.Members.Any(Matches)).ToList() ?? new List<ChangeGroup>();
             summary.text = state == null ? RepositorySession.Error ?? "Reading repository…"
                 : state.Groups.Count == 0 ? "Working tree clean"
                 : groups.Count == 0 ? "No changes match this filter"
                 : groups.Count + " of " + state.Groups.Count + " change groups";
-            list.itemsSource = groups;
-            list.RefreshItems();
+            rebuilding = true;
+            try
+            {
+                list.itemsSource = groups;
+                list.RefreshItems();
+                list.SetSelectionWithoutNotify(Enumerable.Range(0, groups.Count).Where(i => selected.Contains(groups[i].Path)));
+            }
+            finally { rebuilding = false; }
         }
 
         private static string BranchLabel(RepositoryState state)
