@@ -5,8 +5,10 @@ Review changes, commit and synchronize a Unity project from a dockable Editor wi
 ## Install the candidate
 
 1. Use Unity 6.3 LTS on Windows with Git for Windows 2.48 or newer on the Editor's PATH. For repositories using LFS, install Git LFS and enable its filters. From the project directory, check `git --version`, `git status` and `git lfs version`.
-2. In **Window → Package Management → Package Manager**, choose **+ → Install package from git URL**. Take the clone URL of a repository containing the tagged candidate and append `?path=/Packages/com.unitygitcontrol.editor#v0.1.0-rc.1`. For a local Git repository use `git+file:///…` as the URL prefix. Commit the consuming project's package manifest and package lock when sharing the installation. [Unity Git dependency syntax](https://docs.unity3d.com/6000.3/Documentation/Manual/upm-git.html)
+2. In **Window → Package Management → Package Manager**, choose **+ → Install package from git URL**. Take the clone URL of a repository containing the tagged candidate and append `?path=/Packages/com.unitygitcontrol.editor#v0.1.0-rc.2`. For a local Git repository use `git+file:///…` as the URL prefix. Commit the consuming project's package manifest and package lock when sharing the installation. [Unity Git dependency syntax](https://docs.unity3d.com/6000.3/Documentation/Manual/upm-git.html)
 3. For local development choose **Install package from disk** and select this directory's `package.json`. Open **Window → Unity Git Control → Changes**.
+
+For a private SSH repository, give each collaborator read access and register their public SSH key with the host. On each machine, check that `git ls-remote <clone-url>` succeeds before installing in Unity. Load passphrase-protected keys into an SSH agent accessible to the Editor. The revision after `#` can also be a full commit hash that has been pushed to the repository. [Unity's private Git dependency instructions](https://docs.unity3d.com/6000.3/Documentation/Manual/upm-git.html)
 
 ## First commit
 

@@ -44,6 +44,162 @@ namespace UnityGitControl.Tests
         private string Git(string args, string input = null) =>
             GitProcess.Run(repo, args, CancellationToken.None, input: input, finishNaturally: true).TrimEnd('\r', '\n');
 
+        private void ConfigureCaptureTool()
+        {
+            Git("config diff.tool ugc-test");
+            string capture = "cat \"$LOCAL\" > .git/left && cat \"$REMOTE\" > .git/right && " +
+                "if test \"$REMOTE\" != /dev/null; then printf viewer-edit > \"$REMOTE\"; fi";
+            Git("config difftool.ugc-test.cmd " + GitProcess.Arg(capture));
+        }
+
+        private void Captured(string left, string right)
+        {
+            Assert.That(File.ReadAllText(Path.Combine(repo, ".git/left")), Is.EqualTo(left));
+            Assert.That(File.ReadAllText(Path.Combine(repo, ".git/right")), Is.EqualTo(right));
+            File.Delete(Path.Combine(repo, ".git/left"));
+            File.Delete(Path.Combine(repo, ".git/right"));
+        }
+
+        [Test]
+        public void ExternalReviewUsesTheSelectedImmutablePathAndPreservesWorkingFiles()
+        {
+            ConfigureCaptureTool();
+            const string path = "Assets/model [a] $draft.asset";
+            string file = Path.Combine(repo, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            File.WriteAllText(file, "base");
+            File.WriteAllText(file + ".meta", "base-meta");
+            Git("add Assets");
+            Git("commit -qm original");
+            File.WriteAllText(file, "indexed");
+            File.WriteAllText(file + ".meta", "indexed-meta");
+            Git("add Assets");
+            File.WriteAllText(file, "working");
+            var changes = new LocalChanges(repo);
+            LocalReview Review(LocalAction action) => changes.Review(action, new[] { path }, CancellationToken.None);
+            var stage = Review(LocalAction.Stage);
+            File.WriteAllText(file, "newer working");
+            string index = Git("write-tree");
+            GitExternalDiff.Open(stage, path, "");
+            Captured("indexed", "working");
+            GitExternalDiff.Open(Review(LocalAction.Unstage), path, "");
+            Captured("indexed", "base");
+            GitExternalDiff.Open(Review(LocalAction.Commit), path + ".meta", "");
+            Captured("base-meta", "indexed-meta");
+            Assert.That(Git("write-tree"), Is.EqualTo(index));
+            Assert.That(File.ReadAllText(file), Is.EqualTo("newer working"));
+            Assert.That(File.ReadAllText(file + ".meta"), Is.EqualTo("indexed-meta"), "Viewer edits must target a temporary file.");
+            Assert.Throws<IOException>(() => GitExternalDiff.Open(stage, "unselected.txt", ""));
+        }
+
+        [Test]
+        public void ExternalHistoryShowsRootRenameAndDeletion()
+        {
+            ConfigureCaptureTool();
+            Git("checkout -q --orphan first");
+            const string oldPath = "a [1].txt", newPath = "new & renamed.txt";
+            const string body = "one\ntwo\nthree\nfour\n";
+            File.WriteAllText(Path.Combine(repo, oldPath), body);
+            Git("add -- " + GitProcess.Arg(oldPath));
+            var initial = new LocalChanges(repo).Review(LocalAction.Commit, new[] { oldPath }, CancellationToken.None);
+            GitExternalDiff.Open(initial, oldPath, "ugc-test");
+            Captured("", body);
+            Git("commit -qm root");
+            void ShowHead(string left, string right)
+            {
+                var tip = Git("rev-parse HEAD");
+                var change = new GitHistory(repo).Changes(repo, tip);
+                GitExternalDiff.Open(repo, change.parent, tip, change.paths.Single(), "ugc-test");
+                Captured(left, right);
+            }
+            ShowHead("", body);
+            Git("mv -- " + GitProcess.Arg(oldPath) + " " + GitProcess.Arg(newPath));
+            File.AppendAllText(Path.Combine(repo, newPath), "five\n");
+            Git("commit -qam renamed");
+            ShowHead(body, body + "five\n");
+            Git("rm -- " + GitProcess.Arg(newPath));
+            Git("commit -qm deleted");
+            ShowHead(body + "five\n", "");
+        }
+
+        [Test]
+        public void FileBecomingDirectoryCannotLaunchAdditionalExternalComparisons()
+        {
+            ConfigureCaptureTool();
+            string file = Path.Combine(repo, "entry");
+            File.WriteAllText(file, "before");
+            Git("add entry");
+            Git("commit -qm file");
+            File.Delete(file);
+            Directory.CreateDirectory(file);
+            File.WriteAllText(Path.Combine(file, "child"), "after");
+            Git("add -A");
+            Git("commit -qm directory");
+            string tip = Git("rev-parse HEAD");
+            var detail = new GitHistory(repo).Changes(repo, tip);
+            var deleted = detail.paths.Single(p => p.Path == "entry");
+            var error = Assert.Throws<IOException>(() => GitExternalDiff.Open(repo, detail.parent, tip, deleted, ""));
+            Assert.That(error.Message, Does.Contain("additional paths"));
+            Assert.That(File.Exists(Path.Combine(repo, ".git/left")), Is.False);
+        }
+
+        [Test]
+        public void ExternalComparisonExplainsLfsBinaryAndUnconfiguredViewer()
+        {
+            Git("config diff.tool \"\"");
+            File.WriteAllText(Path.Combine(repo, ".gitattributes"), "*.fbx filter=lfs\n*.bin -diff\n");
+            File.WriteAllText(Path.Combine(repo, "asset.fbx"), "version https://git-lfs.github.com/spec/v1\n");
+            File.WriteAllBytes(Path.Combine(repo, "asset.bin"), new byte[] { 0, 1 });
+            File.WriteAllText(Path.Combine(repo, "text.txt"), "text");
+            Git("config filter.lfs.required false");
+            Git("config filter.lfs.process \"\"");
+            Git("config filter.lfs.clean \"\"");
+            Git("add .");
+            var review = new LocalChanges(repo).Review(LocalAction.Commit, new string[0], CancellationToken.None);
+            Assert.That(Assert.Throws<IOException>(() => GitExternalDiff.Open(review, "asset.fbx", "")).Message, Does.Contain("LFS"));
+            Assert.That(Assert.Throws<IOException>(() => GitExternalDiff.Open(review, "asset.bin", "")).Message, Does.Contain("binary"));
+            Assert.That(Assert.Throws<IOException>(() => GitExternalDiff.Open(review, "text.txt", "")).Message, Does.Contain("diff.tool"));
+            Assert.That(Assert.Throws<IOException>(() => GitExternalDiff.Open(review, "text.txt", "ugc-missing-viewer")).Message, Does.Contain("viewer"));
+        }
+
+        [UnityTest]
+        public IEnumerator VsCodePresetLetsUnityContinueWhileTheViewerIsOpen()
+        {
+            string file = Path.Combine(repo, "pending.txt");
+            File.WriteAllText(file, "original");
+            Git("add pending.txt");
+            Git("commit -qm original");
+            File.WriteAllText(file, "reviewed");
+            var review = new LocalChanges(repo).Review(LocalAction.Stage, new[] { "pending.txt" }, CancellationToken.None);
+            // Exercise Git for Windows' own vscode adapter with a stand-in for the GUI executable.
+            string script = Path.Combine(repo, ".git", "viewer probe");
+            File.WriteAllText(script, "#!/bin/sh\nset -eu\n[ \"$#\" = 4 ] && [ \"$1\" = --wait ] && [ \"$2\" = --diff ] || exit 1\n" +
+                "cat \"$3\" > .git/left\ncat \"$4\" > .git/right\ntouch .git/viewer-open\n" +
+                "for i in 1 2 3 4 5 6 7 8 9 10; do [ -f .git/close-viewer ] && exit 0; sleep 1; done\nexit 1\n",
+                new UTF8Encoding(false));
+            Git("config difftool.vscode.path " + GitProcess.Arg(script.Replace('\\', '/')));
+            Git("config difftool.vscode.cmd \"\"");
+            string marker = Path.Combine(repo, ".git/viewer-open");
+            var viewer = RepositorySession.OpenExternalDiff(review, "pending.txt", "vscode");
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (!viewer.IsCompleted && !File.Exists(marker) && DateTime.UtcNow < deadline) yield return null;
+            bool open = File.Exists(marker) && !viewer.IsCompleted;
+            bool busy = RepositorySession.Busy;
+            Task<string> foreground = null;
+            try
+            {
+                if (open) foreground = RepositorySession.RunLocal(_ => "accepted");
+                while (foreground != null && !foreground.IsCompleted && !viewer.IsCompleted) yield return null;
+                open &= !viewer.IsCompleted;
+            }
+            finally { File.WriteAllText(Path.Combine(repo, ".git/close-viewer"), ""); }
+            while (!viewer.IsCompleted) yield return null;
+            viewer.GetAwaiter().GetResult();
+            Assert.That(open && !busy, Is.True, "Viewer must stay open while a new foreground Git action completes.");
+            Assert.That(foreground?.GetAwaiter().GetResult(), Is.EqualTo("accepted"));
+            Captured("original", "reviewed");
+        }
+
         [UnityTest]
         public IEnumerator LargeAssetCanBeStagedUnstagedAndCommittedWithBoundedPreviews()
         {

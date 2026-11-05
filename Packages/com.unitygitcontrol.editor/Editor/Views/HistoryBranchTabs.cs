@@ -22,6 +22,7 @@ namespace UnityGitControl.Editor
         private readonly ListView refs = List("branch-list"), commits = List("commit-list"), paths = List("history-paths");
         private readonly TextField patch = new TextField { name = "history-diff", multiline = true, isReadOnly = true };
         private readonly Button switchButton, viewBranch, older, newer, inspectCommit, showDiff;
+        private readonly ExternalDiffControl externalDiff;
         private BranchSnapshot snapshot;
         private readonly ToolbarSearchField commitSearch, branchSearch;
         private readonly DropdownField period;
@@ -70,6 +71,9 @@ namespace UnityGitControl.Editor
             detail.Add(detailScroll);
             detailScroll.Add(paths);
             showDiff = Button(detailScroll, "Show file diff", "history-show-diff", () => Act(history, ReadDiff));
+            externalDiff = new ExternalDiffControl("history-external-diff", tool =>
+                RepositorySession.OpenExternalDiff(root, parent, inspected.Id, (HistoryPath)paths.selectedItem, tool));
+            detailScroll.Add(externalDiff);
             patch.style.minHeight = 90;
             detailScroll.Add(patch);
             h.Add(historyResult);
@@ -217,6 +221,7 @@ namespace UnityGitControl.Editor
             older.SetEnabled(hasOlder);
             inspectCommit.SetEnabled(commits.selectedItem != null);
             showDiff.SetEnabled(inspected != null && paths.selectedItem != null);
+            externalDiff.SetEnabled(showDiff.enabledSelf);
         }
 
         private async void Act(Tab tab, Func<Task> action)

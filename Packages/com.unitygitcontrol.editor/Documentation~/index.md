@@ -20,6 +20,15 @@ Project badges use `*` for working changes, `S` for staged changes, `S*` for bot
 
 **History** displays commits, filters and per-file changes. Select a Project asset to inspect its history or its metadata history. Merge commit diffs use the first parent. **Branches** shows local and remote-tracking refs. Switch to an existing local branch after fetching any required LFS objects. Save unsaved assets and scenes, exit Prefab Mode and close any open scene the checkout would replace. A slow local checkout can briefly hold Editor input while Unity protects those files.
 
+## Compare a file in an external viewer
+
+In **Edit → Preferences → Unity Git Control**, choose **Configured Git tool (diff.tool)**, **Visual Studio Code**, **WinMerge** or **Beyond Compare**. This is a per-user Unity preference. You can also open it with **Viewer…** next to the external diff button. Install the viewer so Git for Windows can launch it. Run `git difftool --tool-help` to check which tools Git can find. With the configured-tool option, set `diff.tool` to your preferred Git tool name, for example `git config --local diff.tool vscode`. A custom Git tool should open the two inputs supplied as `$LOCAL` and `$REMOTE` and wait until its comparison closes. [Git difftool](https://git-scm.com/docs/git-difftool)
+
+- In **Pending Changes**, start a **Stage…**, **Unstage…** or **Commit…** review, select a path under **Compare file**, and click **Open external diff**. For a staged and unstaged mix, Stage shows the index and proposed staged version. Unstage shows the index and proposed restored version. Commit compares HEAD with the reviewed index. The asset and its `.meta` can be opened individually.
+- In **History**, inspect a commit, select a changed path and click **Open external diff**. This uses the inspected commit and its first parent. A root commit compares against an empty tree.
+
+The viewer receives the Git revisions captured for that comparison. You can continue using Unity while it is open. To commit, return to Pending Changes and confirm the review there. For a binary or LFS asset, use its metadata when you want to compare importer settings.
+
 ## Work with a locked asset
 
 1. Select a tracked LFS asset in the Project window. In **File Locks**, select its remote and refresh ownership. If it needs a lockable rule, review **This file…** or **All files of this type…**, apply the rule and share the reviewed `.gitattributes` change with the team.

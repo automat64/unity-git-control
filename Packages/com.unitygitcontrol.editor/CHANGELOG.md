@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Open an individual reviewed text file or its metadata in an external diff viewer from Pending Changes or History. Choose your configured Git tool, VS Code, WinMerge or Beyond Compare in Unity Preferences.
+
+## 0.1.0-rc.2
+
 - Review repository setup from the Changes window. See recovery instructions for missing Git, a missing working tree or an incomplete commit identity, plus local checks for remotes and LFS. Commit review rechecks the effective author and committer before applying.
 
 ## 0.1.0-rc.1

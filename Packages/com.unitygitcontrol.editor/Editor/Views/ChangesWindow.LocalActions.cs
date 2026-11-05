@@ -20,6 +20,7 @@ namespace UnityGitControl.Editor
         private TextField preview, message;
         private Toggle includeExtras;
         private Button apply;
+        private DropdownField diffPath;
 
         private void CreateLocalActions(VisualElement parent)
         {
@@ -55,6 +56,9 @@ namespace UnityGitControl.Editor
             pages.Add(pageNumber);
             pages.Add(new ToolbarButton(() => ShowPage(page + 1)) { text = "Next" });
             panel.Add(pages);
+            diffPath = new DropdownField("Compare file") { name = "review-diff-path" };
+            panel.Add(diffPath);
+            panel.Add(new ExternalDiffControl("review-external-diff", tool => RepositorySession.OpenExternalDiff(review, diffPath.value, tool)));
             includeExtras = new Toggle("Include all listed staged paths outside my selection") { name = "include-extras" };
 
             panel.Add(includeExtras);
@@ -91,6 +95,8 @@ namespace UnityGitControl.Editor
                 var result = await RepositorySession.RunLocal(git => git.Review(action, keys, CancellationToken.None));
                 if (version != viewVersion) return;
                 review = result;
+                diffPath.choices = result.Paths.ToList();
+                diffPath.SetValueWithoutNotify(diffPath.choices[0]);
                 string extras = result.Extras.Count == 0 ? "" : "\nOutside selection:\n" + string.Join("\n", result.Extras) + "\n";
                 previewText = "Affected paths:\n" + string.Join("\n", result.Paths) + "\n" + extras + "\n" + result.Diff;
                 panel.style.display = DisplayStyle.Flex;

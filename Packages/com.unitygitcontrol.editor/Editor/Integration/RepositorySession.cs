@@ -85,6 +85,13 @@ namespace UnityGitControl.Editor
         internal static Task<IReadOnlyList<SetupCheck>> ReadSetup() =>
             RunRead((project, token) => GitSetup.Inspect(args => GitProcess.Run(project, args, token)));
 
+        // These reads compare immutable Git objects. A viewer may remain open while Unity runs other Git actions.
+        internal static Task OpenExternalDiff(LocalReview review, string path, string tool) =>
+            Task.Run(() => GitExternalDiff.Open(review, path, tool));
+
+        internal static Task OpenExternalDiff(string root, string parent, string commit, HistoryPath file, string tool) =>
+            Task.Run(() => GitExternalDiff.Open(root, parent, commit, file, tool));
+
         private static async Task<T> RunRead<T>(Func<string, CancellationToken, T> inspect)
         {
             var project = Directory.GetParent(Application.dataPath).FullName;
