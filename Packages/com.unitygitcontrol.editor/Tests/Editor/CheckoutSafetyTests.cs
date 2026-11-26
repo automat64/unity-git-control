@@ -35,6 +35,30 @@ namespace UnityGitControl.Tests
             if (file != null) File.Delete(file);
         }
 
+        [Test]
+        public void DirtyImportedShaderAllowsUnrelatedPathsButProtectsSourceAndMetadata()
+        {
+            var path = AssetDatabase.GenerateUniqueAssetPath("Assets/CheckoutSafetyFixture.shader");
+            try
+            {
+                File.WriteAllText(path, "Shader \"Hidden/CheckoutSafetyFixture\" { SubShader { Pass {} } }");
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                var shader = AssetDatabase.LoadAssetAtPath<UnityEngine.Shader>(path);
+                Assert.That(shader, Is.Not.Null);
+                EditorUtility.SetDirty(shader);
+                Assert.DoesNotThrow(() => CheckoutSafety.CheckEditor());
+                const string prefix = "Nested/";
+                Assert.DoesNotThrow(() => CheckoutSafety.CheckEditor(prefix, new[] { prefix + "Assets/other.txt" }));
+                foreach (var touched in new[] { path, path + ".meta" })
+                    Assert.That(() => CheckoutSafety.CheckEditor(prefix, new[] { prefix + touched }),
+                        Throws.InvalidOperationException.With.Message.Contains(path));
+                Assert.That(EditorUtility.IsDirty(shader), Is.True);
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
         [UnityTest]
         public IEnumerator SceneDirtiedDuringPreparationRefusesCheckout()
         {

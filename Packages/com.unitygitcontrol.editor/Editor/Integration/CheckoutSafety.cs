@@ -28,9 +28,17 @@ namespace UnityGitControl.Editor
             {
                 if (!EditorUtility.IsPersistent(asset) || !EditorUtility.IsDirty(asset)) continue;
                 string path = AssetDatabase.GetAssetPath(asset);
+                // The imported Shader object is derived from source text. Its dirty bit can
+                // survive import even when the source and its importer settings are unchanged.
+                // The initial preflight has no paths yet. ApplyCheckout checks again with
+                // the reviewed paths and immediately before allowing the disk write.
+                if (asset is Shader && path.EndsWith(".shader", StringComparison.OrdinalIgnoreCase)
+                    && AssetDatabase.IsMainAsset(asset) && AssetImporter.GetAtPath(path) is ShaderImporter importer
+                    && !EditorUtility.IsDirty(importer) && !paths.Contains(prefix + path)
+                    && !paths.Contains(prefix + path + ".meta")) continue;
                 if (path.StartsWith("Assets/", StringComparison.Ordinal) || IsEditablePackageAsset(path)
                     || path.StartsWith("ProjectSettings/", StringComparison.Ordinal))
-                    throw new InvalidOperationException("Save or discard unsaved asset changes before checkout: " + path);
+                    throw new InvalidOperationException("Unity has unsaved Editor changes at " + path + ". Save or discard those edits in Unity, then retry. Pending Changes shows saved files on disk.");
             }
         }
 
