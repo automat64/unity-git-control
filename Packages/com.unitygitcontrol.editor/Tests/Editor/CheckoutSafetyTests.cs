@@ -1,13 +1,17 @@
 using System;
 using System.Collections;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.PackageManager;
 using UnityEditor.SceneManagement;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 using UnityGitControl.Editor;
+using UnityGitControl.GitCli;
+using UnityEngine;
 
 namespace UnityGitControl.Tests
 {
@@ -46,7 +50,6 @@ namespace UnityGitControl.Tests
                 var shader = AssetDatabase.LoadAssetAtPath<UnityEngine.Shader>(path);
                 Assert.That(shader, Is.Not.Null);
                 EditorUtility.SetDirty(shader);
-                Assert.DoesNotThrow(() => CheckoutSafety.CheckEditor());
                 const string prefix = "Nested/";
                 Assert.DoesNotThrow(() => CheckoutSafety.CheckEditor(prefix, new[] { prefix + "Assets/other.txt" }));
                 foreach (var touched in new[] { path, path + ".meta" })
@@ -57,6 +60,128 @@ namespace UnityGitControl.Tests
             finally
             {
                 AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
+        public void DirtyPackageShaderFollowsPackageEditabilityForUnrelatedCheckout()
+        {
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(CheckoutSafetyTests).Assembly);
+            Assert.That(package, Is.Not.Null);
+            string path = package.assetPath + "/Tests/Editor/CheckoutFixture.shader";
+            var shader = AssetDatabase.LoadAssetAtPath<Shader>(path);
+            Assert.That(shader, Is.Not.Null);
+            var importer = AssetImporter.GetAtPath(path);
+            Assert.That(importer, Is.TypeOf<ShaderImporter>());
+            Assert.That(EditorUtility.IsDirty(importer), Is.False);
+            bool wasDirty = EditorUtility.IsDirty(shader);
+            try
+            {
+                EditorUtility.SetDirty(shader);
+                void Check() => CheckoutSafety.CheckEditor("Project/", new[] { "Project/Assets/unrelated.txt" });
+                if (package.source == PackageSource.Local || package.source == PackageSource.Embedded)
+                    Assert.That(Check, Throws.InvalidOperationException.With.Message.Contains(path + " (Shader)"));
+                else
+                    Assert.DoesNotThrow(Check);
+            }
+            finally
+            {
+                if (!wasDirty) EditorUtility.ClearDirty(shader);
+            }
+        }
+
+        [Test]
+        public void ReportsDirtyMaterialAndSceneTogetherForAnUnrelatedCheckout()
+        {
+            string path = AssetDatabase.GenerateUniqueAssetPath("Assets/CheckoutSafetyFixture.mat");
+            try
+            {
+                var material = new Material(Shader.Find("Sprites/Default"));
+                AssetDatabase.CreateAsset(material, path);
+                material.renderQueue = 2451;
+                EditorUtility.SetDirty(material);
+                new GameObject("Unsaved checkout test object");
+                EditorSceneManager.MarkSceneDirty(scene);
+
+                var error = Assert.Throws<InvalidOperationException>(() =>
+                    CheckoutSafety.CheckEditor("", new[] { "Assets/unrelated.txt" }));
+                Assert.That(error.Message, Does.Contain(path + " (Material)").And.Contain("unsaved scene"));
+                Assert.That(material.renderQueue, Is.EqualTo(2451));
+                Assert.That(scene.isDirty, Is.True);
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [UnityTest]
+        public IEnumerator DirtyImportedFontAtlasSurvivesUnrelatedFastForwardAndRefresh()
+        {
+            var guid = AssetDatabase.CreateFolder("Assets", "CheckoutFont-" + Guid.NewGuid().ToString("N"));
+            string folder = AssetDatabase.GUIDToAssetPath(guid);
+            string repo = Path.GetFullPath(folder);
+            string scratch = Path.Combine(Path.GetTempPath(), "ugc-font-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(scratch);
+            string Git(string args) => GitProcess.Run(repo, args, CancellationToken.None, finishNaturally: true).TrimEnd('\r', '\n');
+            try
+            {
+                string path = folder + "/Fixture.ttf";
+                string text = folder + "/incoming.txt";
+                File.Copy(Path.Combine(EditorApplication.applicationContentsPath, "Resources/Fonts/RobotoMono-Regular.ttf"), path);
+                File.WriteAllText(text, "before");
+                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                var font = AssetDatabase.LoadAssetAtPath<Font>(path);
+                var atlas = (Texture2D)font.material.mainTexture;
+                Assert.That(AssetDatabase.GetAssetPath(atlas), Is.EqualTo(path));
+                var importer = (TrueTypeFontImporter)AssetImporter.GetAtPath(path);
+                string remote = GitProcess.Arg(Path.Combine(scratch, "origin.git"));
+                Git("init -q --bare " + remote);
+                Git("init -q -b main --separate-git-dir " + GitProcess.Arg(Path.Combine(scratch, "git")));
+                Git("config --local user.name Fixture");
+                Git("config --local user.email test@example.invalid");
+                Git("config --local commit.gpgSign false");
+                Git("config --local core.hooksPath " + GitProcess.Arg(Path.Combine(scratch, "no-hooks")));
+                Git("add -- .");
+                Git("commit -qm base");
+                Git("remote add origin " + remote);
+                Git("push -qu origin main");
+                Git("switch -qc publisher");
+                File.WriteAllText(text, "after");
+                Git("commit -qam incoming");
+                Git("push -q origin HEAD:main");
+                Git("switch -q main");
+                AssetDatabase.ImportAsset(text, ImportAssetOptions.ForceSynchronousImport);
+                Assert.That(AssetDatabase.LoadAssetAtPath<TextAsset>(text).text, Is.EqualTo("before"));
+                EditorUtility.SetDirty(atlas);
+
+                const string prefix = "Nested Project/";
+                var sync = new RemoteSync(repo);
+                var ready = sync.PreparePull(sync.Inspect());
+                var plan = sync.PrepareCheckout(ready);
+                // This isolated Git worktree is mounted inside the host's Assets folder.
+                var paths = plan.paths.Select(p => prefix + folder + "/" + p).ToArray();
+                var pull = RepositorySession.ApplyCheckout(prefix, paths, "Test font checkout",
+                    beforeWrite => sync.FastForward(ready, plan.lfsPaths, beforeWrite));
+                while (!pull.IsCompleted) yield return null;
+                Assert.That(pull.GetAwaiter().GetResult(), Does.StartWith("Fast-forwarded"));
+                Assert.That(Git("rev-parse HEAD"), Is.EqualTo(ready.Tip));
+                Assert.That(Git("status --porcelain"), Is.Empty);
+                Assert.That(AssetDatabase.LoadAssetAtPath<TextAsset>(text).text, Is.EqualTo("after"));
+                Assert.That(font.material.mainTexture, Is.EqualTo(atlas));
+                Assert.That(EditorUtility.IsDirty(atlas), Is.True);
+
+                foreach (string touched in new[] { path, path + ".meta", folder + ".meta" })
+                    Assert.That(() => CheckoutSafety.CheckEditor(prefix, new[] { prefix + touched }),
+                        Throws.InvalidOperationException.With.Message.Contains(path + " (Texture2D)"));
+                importer.fontSize += 1;
+                EditorUtility.SetDirty(importer);
+                Assert.That(() => CheckoutSafety.CheckEditor(prefix, paths),
+                    Throws.InvalidOperationException.With.Message.Contains(path + " (Texture2D)"));
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(folder);
+                foreach (string entry in Directory.EnumerateFiles(scratch, "*", SearchOption.AllDirectories))
+                    File.SetAttributes(entry, FileAttributes.Normal);
+                Directory.Delete(scratch, true);
             }
         }
         [UnityTest]

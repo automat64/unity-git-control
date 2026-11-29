@@ -136,7 +136,7 @@ namespace UnityGitControl.Editor
 
         internal static Task<string> Pull(SyncComparison expected) => RunExclusive(async project =>
         {
-            CheckoutSafety.CheckEditor();
+            CheckoutSafety.CheckEnvironment();
             var backend = sync ??= new RemoteSync(project);
             var ready = await Task.Run(() => backend.PreparePull(expected));
             if (ready.Behind == 0) return "Already up to date with " + ready.Remote + "/" + ready.Branch + ".";
@@ -154,7 +154,7 @@ namespace UnityGitControl.Editor
 
         internal static Task<string> SwitchBranch(BranchSnapshot expected, BranchRef target) => RunExclusive(async project =>
         {
-            CheckoutSafety.CheckEditor();
+            CheckoutSafety.CheckEnvironment();
             var git = new BranchCheckout(project);
             var checkout = await Task.Run(() => git.Prepare(expected, target));
             return await ApplyCheckout(expected.Local.ProjectPrefix, checkout.paths, "Switching to " + target.Name + "...",

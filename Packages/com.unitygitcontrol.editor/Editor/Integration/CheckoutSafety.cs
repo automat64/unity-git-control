@@ -10,36 +10,64 @@ namespace UnityGitControl.Editor
 {
     internal static class CheckoutSafety
     {
-        internal static void CheckEditor(string prefix = "", string[] incoming = null)
+        internal static void CheckEnvironment()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
                 throw new InvalidOperationException("Checkout requires Edit Mode with compilation and asset import finished.");
+        }
+
+        internal static void CheckEditor(string prefix, string[] incoming)
+        {
+            CheckEnvironment();
+            var blockers = new SortedSet<string>(StringComparer.Ordinal);
             if (PrefabStageUtility.GetCurrentPrefabStage() != null)
-                throw new InvalidOperationException("Save or discard prefab edits and close Prefab Mode before checkout.");
-            var paths = new HashSet<string>(incoming ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+                blockers.Add("Save or discard prefab edits and close Prefab Mode.");
+            var paths = new HashSet<string>(incoming, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < SceneManager.sceneCount; i++)
             {
                 var scene = SceneManager.GetSceneAt(i);
-                if (scene.isDirty) throw new InvalidOperationException("Save or discard unsaved scene changes before checkout: " + scene.name);
-                if (paths.Contains(prefix + scene.path) || paths.Contains(prefix + scene.path + ".meta"))
-                    throw new InvalidOperationException("Close the scene that would change on disk, then try again: " + scene.path);
+                if (scene.isDirty) blockers.Add("Save unsaved scene changes in " +
+                    (string.IsNullOrEmpty(scene.path) ? "the untitled scene" : scene.path) + ".");
+                if (!string.IsNullOrEmpty(scene.path) && TouchesAsset(paths, prefix, scene.path))
+                    blockers.Add("Close the scene that would change on disk: " + scene.path);
             }
             foreach (var asset in Resources.FindObjectsOfTypeAll<UnityEngine.Object>())
             {
                 if (!EditorUtility.IsPersistent(asset) || !EditorUtility.IsDirty(asset)) continue;
                 string path = AssetDatabase.GetAssetPath(asset);
-                // The imported Shader object is derived from source text. Its dirty bit can
-                // survive import even when the source and its importer settings are unchanged.
-                // The initial preflight has no paths yet. ApplyCheckout checks again with
-                // the reviewed paths and immediately before allowing the disk write.
-                if (asset is Shader && path.EndsWith(".shader", StringComparison.OrdinalIgnoreCase)
-                    && AssetDatabase.IsMainAsset(asset) && AssetImporter.GetAtPath(path) is ShaderImporter importer
-                    && !EditorUtility.IsDirty(importer) && !paths.Contains(prefix + path)
-                    && !paths.Contains(prefix + path + ".meta")) continue;
-                if (path.StartsWith("Assets/", StringComparison.Ordinal) || IsEditablePackageAsset(path)
-                    || path.StartsWith("ProjectSettings/", StringComparison.Ordinal))
-                    throw new InvalidOperationException("Unity has unsaved Editor changes at " + path + ". Save or discard those edits in Unity, then retry. Pending Changes shows saved files on disk.");
+                bool inAssets = path.StartsWith("Assets/", StringComparison.Ordinal);
+                if (!inAssets && !IsEditablePackageAsset(path) && !path.StartsWith("ProjectSettings/", StringComparison.Ordinal)) continue;
+                if (inAssets && IsGeneratedImportObject(asset, path) && !TouchesAsset(paths, prefix, path)) continue;
+                blockers.Add(path + " (" + asset.GetType().Name + ")");
             }
+            if (blockers.Count > 0)
+                throw new InvalidOperationException("Checkout blocked by Unity. Review these items together:\n" +
+                    string.Join("\n", blockers) + "\nSave edits you want to keep and review Pending Changes. " +
+                    "If a flag persists after saving, see 'When Unity blocks a checkout' in the package documentation.");
+        }
+
+        private static bool TouchesAsset(HashSet<string> paths, string prefix, string path)
+        {
+            if (paths.Contains(prefix + path)) return true;
+            // Replacing a folder's GUID can reimport its children.
+            for (;;)
+            {
+                if (paths.Contains(prefix + path + ".meta")) return true;
+                int slash = path.LastIndexOf('/');
+                if (slash < 0) return false;
+                path = path.Substring(0, slash);
+            }
+        }
+
+        private static bool IsGeneratedImportObject(UnityEngine.Object asset, string path)
+        {
+            if (asset is Shader && path.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) && AssetDatabase.IsMainAsset(asset))
+                return AssetImporter.GetAtPath(path) is ShaderImporter shaderImporter && !EditorUtility.IsDirty(shaderImporter);
+            if (!(asset is Texture2D) || !AssetDatabase.IsSubAsset(asset)
+                || !(AssetImporter.GetAtPath(path) is TrueTypeFontImporter fontImporter) || EditorUtility.IsDirty(fontImporter)) return false;
+            // Only the generated atlas qualifies. Font settings, importer edits and standalone textures are editable.
+            var font = AssetDatabase.LoadMainAssetAtPath(path) as Font;
+            return font != null && font.material != null && font.material.mainTexture == asset;
         }
 
         private static bool IsEditablePackageAsset(string path)

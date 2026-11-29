@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pull, branch switching and reviewed merge application list Editor-memory blockers together. An unrelated checkout can proceed with a dirty imported shader or generated font atlas under `Assets/` when its importer is clean.
+- Dirty shaders in embedded and local `file:` packages now block checkout, including when the incoming paths look unrelated. A local package's `Packages/…` path in Unity can differ from its path in Git.
 - Open an individual reviewed text file or its metadata in an external diff viewer from Pending Changes or History. Choose your configured Git tool, VS Code, WinMerge or Beyond Compare in Unity Preferences.
 
 ## 0.1.0-rc.2
