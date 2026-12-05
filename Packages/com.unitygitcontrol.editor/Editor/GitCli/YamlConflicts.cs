@@ -2,11 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using UnityGitControl.Core;
+using static UnityGitControl.GitCli.WorktreeFile;
 
 namespace UnityGitControl.GitCli
 {
@@ -20,13 +20,6 @@ namespace UnityGitControl.GitCli
         private static string Git(string root, string args) => GitProcess.Run(root, args, CancellationToken.None);
         private static string Stages(string root, string path) => Git(root, "ls-files --unmerged -z -- " + GitProcess.Arg(path));
         private RepositoryState State() => new GitStatusReader(project).Read(CancellationToken.None);
-
-        private static string Hash(string file)
-        {
-            using var sha = SHA256.Create();
-            using var stream = File.OpenRead(file);
-            return Convert.ToBase64String(sha.ComputeHash(stream));
-        }
 
         private static bool IsYaml(string text)
         {

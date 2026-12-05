@@ -110,6 +110,17 @@ namespace UnityGitControl.Editor
         internal static Task<T> RunLocal<T>(Func<LocalChanges, T> operation) =>
             RunExclusive(project => Task.Run(() => operation(new LocalChanges(project))));
 
+        internal static Task<string> Revert(LocalReview review) => RunExclusive(project =>
+        {
+            IReadOnlyDictionary<string, string> guids = null;
+            return ApplyCheckout(review.ProjectPrefix, new List<string>(review.Paths).ToArray(), "Reverting reviewed files...",
+                beforeWrite => new LocalChanges(project).Revert(review, restorations =>
+                {
+                    guids = restorations;
+                    beforeWrite();
+                }), () => CheckoutSafety.CheckRestoredGuids(guids));
+        });
+
         internal static Task<T> RunSync<T>(Func<RemoteSync, T> operation) =>
             RunExclusive(project => Task.Run(() => operation(sync ??= new RemoteSync(project))));
 
@@ -161,7 +172,8 @@ namespace UnityGitControl.Editor
                 beforeWrite => git.Apply(expected, target, checkout.lfsPaths, beforeWrite));
         });
 
-        internal static async Task<string> ApplyCheckout(string prefix, string[] paths, string message, Func<Action, string> apply)
+        internal static async Task<string> ApplyCheckout(string prefix, string[] paths, string message, Func<Action, string> apply,
+            Action checkBeforeWrite = null)
         {
             CheckoutSafety.CheckEditor(prefix, paths);
             var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -181,6 +193,7 @@ namespace UnityGitControl.Editor
                 suppressing = true;
                 EditorUtility.DisplayProgressBar("Unity Git Control", message, 0.5f);
                 CheckoutSafety.CheckEditor(prefix, paths);
+                checkBeforeWrite?.Invoke();
                 writing = true;
                 permission.SetResult(true);
                 // Git stays on the worker. The Editor must not pump another callback from

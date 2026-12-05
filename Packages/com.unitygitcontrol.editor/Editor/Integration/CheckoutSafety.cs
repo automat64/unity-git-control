@@ -59,6 +59,20 @@ namespace UnityGitControl.Editor
             }
         }
 
+        internal static void CheckRestoredGuids(IReadOnlyDictionary<string, string> assets)
+        {
+            var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in assets)
+            {
+                if (!destinations.Add(pair.Value)) throw new InvalidOperationException("Multiple reviewed assets have the same GUID: " + pair.Value);
+                string owner = AssetDatabase.GUIDToAssetPath(pair.Value);
+                if (!string.IsNullOrEmpty(owner) && !string.Equals(owner, pair.Key, StringComparison.OrdinalIgnoreCase) &&
+                    AssetDatabase.AssetPathToGUID(owner, AssetPathToGUIDOptions.OnlyExistingAssets) == pair.Value)
+                    throw new InvalidOperationException("The GUID for " + pair.Key + " is already in use at " + owner +
+                        ". Resolve the asset move before reverting.");
+            }
+        }
+
         private static bool IsGeneratedImportObject(UnityEngine.Object asset, string path)
         {
             if (asset is Shader && path.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) && AssetDatabase.IsMainAsset(asset))

@@ -1,11 +1,19 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 
 namespace UnityGitControl.GitCli
 {
     internal static class WorktreeFile
     {
+        internal static string Hash(string file)
+        {
+            using var sha = SHA256.Create();
+            using var stream = File.OpenRead(file);
+            return Convert.ToBase64String(sha.ComputeHash(stream));
+        }
+
         internal static string Resolve(string root, string path, bool allowMissing = false)
         {
             if (string.IsNullOrEmpty(path) || Path.IsPathRooted(path))

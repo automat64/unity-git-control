@@ -34,7 +34,9 @@ namespace UnityGitControl.Editor
             {
                 var button = new ToolbarButton(() => BeginReview(action))
                 {
-                    name = "review-" + action, text = action + "…", tooltip = "Review " + action.ToString().ToLowerInvariant() + " before applying"
+                    name = "review-" + action, text = action + "…", tooltip = action == LocalAction.Revert
+                        ? "Restore modified or deleted working files from the index. Unstage a staged deletion first."
+                        : "Review " + action.ToString().ToLowerInvariant() + " before applying"
                 };
                 localActions.Add(button);
             }
@@ -102,6 +104,7 @@ namespace UnityGitControl.Editor
                 panel.style.display = DisplayStyle.Flex;
                 bool commit = action == LocalAction.Commit;
                 feedback.text = commit ? "Review the entire staged commit on " + result.Branch + "."
+                    : action == LocalAction.Revert ? "Deleted files will be restored. Unstaged edits to the listed files will be discarded. The staged versions are preserved."
                     : result.PartiallyStaged ? "Partially staged files selected. Review the change to the staged version."
                     : "Review the change to the index. Working files will be preserved.";
                 message.SetEnabled(commit);
@@ -142,7 +145,8 @@ namespace UnityGitControl.Editor
             rootVisualElement.SetEnabled(false);
             try
             {
-                string result = await RepositorySession.RunLocal(git => git.Apply(approved, commitMessage, confirmed, CancellationToken.None));
+                string result = approved.Action == LocalAction.Revert ? await RepositorySession.Revert(approved)
+                    : await RepositorySession.RunLocal(git => git.Apply(approved, commitMessage, confirmed, CancellationToken.None));
                 if (version != viewVersion) return;
                 feedback.text = result;
                 if (approved.Action == LocalAction.Commit) message.SetValueWithoutNotify("");

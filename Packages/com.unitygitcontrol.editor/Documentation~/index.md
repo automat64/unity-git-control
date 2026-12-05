@@ -16,13 +16,17 @@ For large binary assets, set up LFS in the repository before adding the files. F
 
 Project badges use `*` for working changes, `S` for staged changes, `S*` for both and `!` for a conflict. Open the Changes window to keep the cache active, or choose **Unity Git Control** in the project's version control settings to keep badges active with the window closed.
 
+To recover a deleted tracked asset, right-click its row in **Pending Changes** and choose **Revert…**. Check the asset and its `.meta` in the preview, then choose **Revert reviewed paths**. Unity reimports the restored asset with the GUID from its metadata. You can also select multiple groups and use **Revert…** in the review pane. Revert discards unstaged edits to the listed files and restores the versions currently staged in Git. For a staged deletion, **Unstage…** the group first. For a moved asset, resolve the move if Unity reports that another path uses the GUID.
+
+If you deleted an entire folder, restore the folder's tracked contents and its own `.meta` together using Git. This also preserves the folder GUID. A file that was never staged or committed has no copy in Git to restore.
+
 **Incoming / Outgoing** compares HEAD to local remote-tracking refs. Choose the configured upstream or inspect a named remote and branch. **Fetch** updates the comparison from the server. **Push** sends the local commit to the inspected branch. If a push is rejected or its result is uncertain, fetch and inspect the remote tip before retrying. **Pull** requires a clean index and working tree and a fast-forward. Reconcile diverged histories with Git.
 
 **History** displays commits, filters and per-file changes. Select a Project asset to inspect its history or its metadata history. Merge commit diffs use the first parent. **Branches** shows local and remote-tracking refs. Switch to an existing local branch after fetching any required LFS objects. A slow local checkout can briefly hold Editor input while Unity protects those files.
 
 ### When Unity blocks a checkout
 
-Pull, branch switching and applying a reviewed merge list the scenes and assets that need attention together. Each asset has a path and Unity object type. Pending Changes shows files saved on disk. A material, importer or project setting can still have edits in memory.
+Pull, Revert, branch switching and applying a reviewed merge list the scenes and assets that need attention together. Each asset has a path and Unity object type. Pending Changes shows files saved on disk. A material, importer or project setting can still have edits in memory.
 
 Save edits you want to keep, exit Prefab Mode and close any open scene the checkout would replace. For `ProjectSettings/QualitySettings.asset`, inspect **Edit → Project Settings → Quality**. Review any saved differences in Pending Changes before retrying.
 
@@ -38,7 +42,7 @@ If a flag persists after **Save Project** and Git shows no changes, the blocker 
 
 In **Edit → Preferences → Unity Git Control**, choose **Configured Git tool (diff.tool)**, **Visual Studio Code**, **WinMerge** or **Beyond Compare**. This is a per-user Unity preference. You can also open it with **Viewer…** next to the external diff button. Install the viewer so Git for Windows can launch it. Run `git difftool --tool-help` to check which tools Git can find. With the configured-tool option, set `diff.tool` to your preferred Git tool name, for example `git config --local diff.tool vscode`. A custom Git tool should open the two inputs supplied as `$LOCAL` and `$REMOTE` and wait until its comparison closes. [Git difftool](https://git-scm.com/docs/git-difftool)
 
-- In **Pending Changes**, start a **Stage…**, **Unstage…** or **Commit…** review, select a path under **Compare file**, and click **Open external diff**. For a staged and unstaged mix, Stage shows the index and proposed staged version. Unstage shows the index and proposed restored version. Commit compares HEAD with the reviewed index. The asset and its `.meta` can be opened individually.
+- In **Pending Changes**, start a review, select a path under **Compare file**, and click **Open external diff**. Stage compares the index to the proposed staged version. Unstage compares the index to the proposed restored version. Commit compares HEAD to the reviewed index. Revert compares the selected working file to the indexed version that will replace it. The asset and its `.meta` can be opened individually.
 - In **History**, inspect a commit, select a changed path and click **Open external diff**. This uses the inspected commit and its first parent. A root commit compares against an empty tree.
 
 The viewer receives the Git revisions captured for that comparison. You can continue using Unity while it is open. To commit, return to Pending Changes and confirm the review there. For a binary or LFS asset, use its metadata when you want to compare importer settings.

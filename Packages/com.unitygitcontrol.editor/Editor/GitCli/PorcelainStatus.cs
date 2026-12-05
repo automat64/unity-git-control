@@ -50,7 +50,7 @@ namespace UnityGitControl.GitCli
                     if (++i >= records.Length - 1 || records[i].Length == 0) throw Invalid();
                     original = records[i];
                 }
-                paths.Add(new ChangedPath(fields[count - 1], fields[1], kind == 'u', original, fields[2]));
+                paths.Add(new ChangedPath(fields[count - 1], fields[1], kind == 'u', original, fields[2], kind == 'u' ? null : fields[4]));
             }
             if (string.IsNullOrEmpty(head) || string.IsNullOrEmpty(branch)) throw Invalid();
             return new RepositoryState(root, prefix, branch, head, upstream, operation, paths);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -9,6 +10,7 @@ using UnityEditor.PackageManager;
 using UnityEditor.SceneManagement;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
+using UnityGitControl.Core;
 using UnityGitControl.Editor;
 using UnityGitControl.GitCli;
 using UnityEngine;
@@ -110,6 +112,71 @@ namespace UnityGitControl.Tests
                 Assert.That(scene.isDirty, Is.True);
             }
             finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [UnityTest]
+        public IEnumerator RevertDeletedAssetRestoresOriginalGuidAndRefusesAnAssetMovedInUnity()
+        {
+            string folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder("Assets", "Revert-" + Guid.NewGuid().ToString("N")));
+            string repo = Path.GetFullPath(folder);
+            string gitDir = Path.Combine(Path.GetTempPath(), "ugc-revert-test-" + Guid.NewGuid().ToString("N"));
+            const string asset = "Assets/Original.txt";
+            string path = folder + "/" + asset;
+            string moved = folder + "/Moved.txt";
+            string Git(string args) => GitProcess.Run(repo, args, CancellationToken.None, finishNaturally: true);
+            try
+            {
+                AssetDatabase.CreateFolder(folder, "Assets");
+                File.WriteAllText(path, "Unity asset");
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                string guid = AssetDatabase.AssetPathToGUID(path);
+                byte[] meta = File.ReadAllBytes(path + ".meta");
+                Git("init -q -b main --separate-git-dir " + GitProcess.Arg(gitDir));
+                Git("config core.autocrlf false");
+                Git("config core.hooksPath " + GitProcess.Arg(Path.Combine(gitDir, "no-hooks")));
+                Git("add .");
+                Git("-c user.name=Fixture -c user.email=test@example.invalid -c commit.gpgSign=false commit -qm base");
+                Assert.That(AssetDatabase.MoveAsset(path, moved), Is.Empty);
+
+                var changes = new LocalChanges(repo);
+                System.Threading.Tasks.Task<string> Revert()
+                {
+                    var review = changes.Review(LocalAction.Revert, new[] { asset }, CancellationToken.None);
+                    Assert.That(review.Paths, Is.EquivalentTo(new[] { asset, asset + ".meta" }));
+                    // This disposable Git root sits inside the host's Assets directory.
+                    IReadOnlyDictionary<string, string> guids = null;
+                    return RepositorySession.ApplyCheckout("", review.Paths.Select(p => folder + "/" + p).ToArray(),
+                        "Test reviewed Revert", beforeWrite => changes.Revert(review, entries =>
+                        {
+                            guids = entries.ToDictionary(p => folder + "/" + p.Key, p => p.Value);
+                            beforeWrite();
+                        }), () => CheckoutSafety.CheckRestoredGuids(guids));
+                }
+
+                var blocked = Revert();
+                while (!blocked.IsCompleted) yield return null;
+                Assert.That(blocked.Exception?.GetBaseException().Message, Does.Contain(moved));
+                Assert.That(File.Exists(path), Is.False);
+                Assert.That(AssetDatabase.AssetPathToGUID(moved), Is.EqualTo(guid));
+                Assert.That(AssetDatabase.DeleteAsset(moved), Is.True);
+                var restore = Revert();
+                while (!restore.IsCompleted) yield return null;
+                Assert.That(restore.GetAwaiter().GetResult(), Does.StartWith("Reverted 2"));
+                Assert.That(AssetDatabase.LoadAssetAtPath<TextAsset>(path).text, Is.EqualTo("Unity asset"));
+                Assert.That(File.ReadAllBytes(path + ".meta"), Is.EqualTo(meta));
+                Assert.That(AssetDatabase.GUIDToAssetPath(guid), Is.EqualTo(path));
+                Assert.That(Git("status --porcelain"), Is.Empty);
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(folder);
+                if (Directory.Exists(gitDir))
+                {
+                    foreach (string entry in Directory.EnumerateFiles(gitDir, "*", SearchOption.AllDirectories))
+                        File.SetAttributes(entry, FileAttributes.Normal);
+                    Directory.Delete(gitDir, true);
+                }
+            }
         }
 
         [UnityTest]

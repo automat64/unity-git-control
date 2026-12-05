@@ -52,6 +52,109 @@ namespace UnityGitControl.Tests
             Git("config difftool.ugc-test.cmd " + GitProcess.Arg(capture));
         }
 
+        [Test]
+        public void RevertRestoresDeletedLfsAssetAndMetadataFromTheIndex()
+        {
+            const string asset = "Assets/Model [1].fbx";
+            string file = Path.Combine(repo, asset);
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            Git("lfs install --local --skip-repo");
+            File.WriteAllText(Path.Combine(repo, ".gitattributes"), "*.fbx filter=lfs diff=lfs merge=lfs -text\n");
+            File.WriteAllBytes(file, new byte[] { 0, 1, 2 });
+            File.WriteAllText(file + ".meta", "original metadata");
+            Git("add .");
+            Git("commit -qm model");
+            byte[] staged = { 0, 42, 0, 7, 255 };
+            File.WriteAllBytes(file, staged);
+            Git("add Assets");
+            Assert.That(Git("show " + GitProcess.Arg(":" + asset)), Does.StartWith("version https://git-lfs"));
+            File.WriteAllText(Path.Combine(repo, "other.txt"), "staged separately");
+            Git("add other.txt");
+            File.WriteAllText(Path.Combine(repo, "other.txt"), "unstaged separately");
+            string tree = Git("write-tree");
+            File.Delete(file);
+            File.Delete(file + ".meta");
+            var changes = new LocalChanges(repo);
+            var review = changes.Review(LocalAction.Revert, new[] { asset }, CancellationToken.None);
+            Assert.That(review.Paths, Is.EquivalentTo(new[] { asset, asset + ".meta" }));
+            Assert.That(review.Diff, Does.Contain("new file mode"));
+            Assert.That(File.Exists(file), Is.False);
+            changes.Revert(review, _ => { });
+            Assert.That(File.ReadAllBytes(file), Is.EqualTo(staged));
+            Assert.That(File.ReadAllText(file + ".meta"), Is.EqualTo("original metadata"));
+            Assert.That(Git("write-tree"), Is.EqualTo(tree));
+            Assert.That(File.ReadAllText(Path.Combine(repo, "other.txt")), Is.EqualTo("unstaged separately"));
+        }
+
+        [TestCase("index")]
+        [TestCase("working")]
+        [TestCase("recreated")]
+        public void RevertRejectsStaleFilesAndIndex(string change)
+        {
+            string file = Path.Combine(repo, "item.txt");
+            File.WriteAllText(Path.Combine(repo, ".gitattributes"), "*.txt text eol=lf\n");
+            File.WriteAllText(file, "base\n");
+            Git("add .");
+            Git("commit -qm base");
+            if (change == "recreated") File.Delete(file);
+            else File.WriteAllText(file, "edit\n");
+            var changes = new LocalChanges(repo);
+            var review = changes.Review(LocalAction.Revert, new[] { "item.txt" }, CancellationToken.None);
+            if (change == "index")
+            {
+                File.WriteAllText(Path.Combine(repo, "other"), "external stage");
+                Git("add other");
+            }
+            Assert.Throws<IOException>(() => changes.Revert(review, _ =>
+            {
+                if (change == "working") File.WriteAllText(file, "edit\r\n"); // Same clean blob, different working bytes.
+                if (change == "recreated") File.WriteAllText(file, "new occupant");
+            }));
+            string expected = change == "index" ? "edit\n" : change == "working" ? "edit\r\n" : "new occupant";
+            Assert.That(File.ReadAllText(file), Is.EqualTo(expected));
+            if (change == "index") Assert.That(Git("show :other"), Is.EqualTo("external stage"));
+            Assert.That(File.Exists(Path.Combine(repo, ".git/index.lock")), Is.False);
+        }
+
+        [Test]
+        public void RevertPreservesUntrackedFilesAndSupportsUnstageThenRestore()
+        {
+            string file = Path.Combine(repo, "item.txt");
+            var changes = new LocalChanges(repo);
+            LocalReview Review(LocalAction action) => changes.Review(action, new[] { "item.txt" }, CancellationToken.None);
+            File.WriteAllText(file, "only copy");
+            Assert.Throws<IOException>(() => Review(LocalAction.Revert));
+            Assert.That(File.ReadAllText(file), Is.EqualTo("only copy"));
+            Git("add .");
+            Git("commit -qm base");
+            Git("rm item.txt");
+            Assert.That(() => Review(LocalAction.Revert), Throws.TypeOf<IOException>().With.Message.Contains("unstage"));
+            changes.Apply(Review(LocalAction.Unstage), "", false, CancellationToken.None);
+            changes.Revert(Review(LocalAction.Revert), _ => { });
+            Assert.That(File.ReadAllText(file), Is.EqualTo("only copy"));
+            Assert.That(Git("status --porcelain"), Is.Empty);
+        }
+
+        [Test]
+        public void FailedRevertOfMetadataRestoresTheAlreadyReplacedWorkingAsset()
+        {
+            const string asset = "Assets/example.txt";
+            Directory.CreateDirectory(Path.Combine(repo, "Assets"));
+            string file = Path.Combine(repo, asset);
+            File.WriteAllText(file, "indexed asset");
+            File.WriteAllText(file + ".meta", "indexed meta");
+            Git("add .");
+            Git("commit -qm base");
+            File.WriteAllText(file, "working asset");
+            File.WriteAllText(file + ".meta", "working meta");
+            var changes = new LocalChanges(repo);
+            var review = changes.Review(LocalAction.Revert, new[] { asset }, CancellationToken.None);
+            using (File.Open(file + ".meta", FileMode.Open, FileAccess.Read, FileShare.Read))
+                Assert.Throws<IOException>(() => changes.Revert(review, _ => { }));
+            Assert.That(File.ReadAllText(file), Is.EqualTo("working asset"));
+            Assert.That(File.ReadAllText(file + ".meta"), Is.EqualTo("working meta"));
+        }
+
         private void Captured(string left, string right)
         {
             Assert.That(File.ReadAllText(Path.Combine(repo, ".git/left")), Is.EqualTo(left));

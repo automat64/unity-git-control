@@ -6,27 +6,31 @@ namespace UnityGitControl.Core
 {
     public sealed class ChangedPath
     {
-        public readonly string Path, OriginalPath, XY, Submodule;
+        public readonly string Path, OriginalPath, XY, Submodule, IndexMode;
         public readonly bool Conflict;
 
-        public ChangedPath(string path, string xy, bool conflict, string originalPath, string submodule)
+        public ChangedPath(string path, string xy, bool conflict, string originalPath, string submodule, string indexMode = null)
         {
             Path = path;
             XY = xy;
             Conflict = conflict;
             OriginalPath = originalPath;
             Submodule = submodule;
+            IndexMode = indexMode;
         }
 
         public bool Untracked => XY == "??";
         public bool Staged => !Conflict && !Untracked && XY[0] != '.';
         public bool Unstaged => !Conflict && !Untracked && XY[1] != '.';
+        public bool CanRevert => Unstaged && (XY[1] == 'M' || XY[1] == 'D') && (IndexMode == "100644" || IndexMode == "100755");
     }
 
     public sealed class ChangeGroup
     {
         public readonly string Path;
         public readonly IReadOnlyList<ChangedPath> Members;
+        public bool CanRevert => Members.Any(p => p.CanRevert) &&
+            Members.All(p => p.CanRevert || (p.Staged && !p.Unstaged && p.XY[0] != 'D'));
 
         internal ChangeGroup(string path, IEnumerable<ChangedPath> members)
         {

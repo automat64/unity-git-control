@@ -292,6 +292,11 @@ namespace UnityGitControl.Editor
                 var group = row.userData as ChangeGroup;
                 if (group == null) return;
                 string path = group.Members.Count == 1 ? group.Members[0].Path : group.Path;
+                e.menu.AppendAction("Revert…", _ =>
+                {
+                    list.SetSelection(groups.IndexOf(group));
+                    BeginReview(LocalAction.Revert);
+                }, group.CanRevert ? DropdownMenuAction.Status.Normal : DropdownMenuAction.Status.Disabled);
                 e.menu.AppendAction("View history", _ => browser.ShowPath(path));
                 if (group.Members.Count > 1)
                     e.menu.AppendAction("View metadata history", _ => browser.ShowPath(group.Path + ".meta"));
@@ -345,6 +350,7 @@ namespace UnityGitControl.Editor
             SetConflictPaths(members.Where(m => m.Conflict).Select(m => m.Path).ToList());
             rootVisualElement.Q<Button>("review-Stage").SetEnabled(members.Any(m => m.Untracked || m.Unstaged));
             rootVisualElement.Q<Button>("review-Unstage").SetEnabled(members.Any(m => m.Staged));
+            rootVisualElement.Q<Button>("review-Revert").SetEnabled(selected.Count > 0 && selected.All(g => g.CanRevert));
             rootVisualElement.Q<Button>("review-Commit").SetEnabled(displayedState?.Groups.Any(g => g.Members.Any(m => m.Staged)) == true);
             selectVisible.SetEnabled(groups?.Count > 0);
             selectVisible.SetValueWithoutNotify(selected.Count > 0 && selected.Count == groups?.Count);

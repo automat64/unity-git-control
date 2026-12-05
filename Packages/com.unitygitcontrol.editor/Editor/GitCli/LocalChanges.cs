@@ -44,7 +44,11 @@ namespace UnityGitControl.GitCli
                 if (identity.Status == SetupStatus.Blocked) throw new IOException(identity.Detail);
             }
             var keys = new HashSet<string>(selection, StringComparer.Ordinal);
-            var selected = state.Groups.Where(g => keys.Contains(g.Path)).SelectMany(g => g.Members).ToArray();
+            var groups = state.Groups.Where(g => keys.Contains(g.Path)).ToArray();
+            bool revert = action == LocalAction.Revert;
+            if (revert && (groups.Length == 0 || groups.Length != keys.Count || groups.Any(g => !g.CanRevert)))
+                throw new IOException("Select tracked working files with edits or deletions. For a staged deletion, unstage the group first, then review Revert.");
+            var selected = groups.SelectMany(g => g.Members).ToArray();
             if (File.Exists(index)) File.Copy(index, scratch);
             var env = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = scratch };
             // Proposing an index edit must not invoke the repository's post-index-change
@@ -53,8 +57,16 @@ namespace UnityGitControl.GitCli
             string before = Git("write-tree", token, env: env, options: isolated).Trim();
             string baseTree = before;
             var affected = new HashSet<string>(StringComparer.Ordinal);
+            var workingHashes = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var path in selected)
             {
+                if (revert)
+                {
+                    if (!path.CanRevert) continue;
+                    affected.Add(path.Path);
+                    workingHashes.Add(path.Path, RevertFiles.WorkingHash(state.Root, path.Path));
+                    continue;
+                }
                 if (action == LocalAction.Stage && !path.Unstaged && !path.Untracked) continue;
                 if (action == LocalAction.Unstage && !path.Staged) continue;
                 if (path.Path.EndsWith("/", StringComparison.Ordinal) || path.Submodule?.StartsWith("S", StringComparison.Ordinal) == true)
@@ -70,11 +82,17 @@ namespace UnityGitControl.GitCli
             else
             {
                 if (affected.Count == 0) throw new IOException("Select changes that can be " + (action == LocalAction.Stage ? "staged." : "unstaged."));
-                string command = action == LocalAction.Stage ? "add -A" : "restore --staged --source=" + headTree;
+                string command = revert ? "add -u" : action == LocalAction.Stage ? "add -A" : "restore --staged --source=" + headTree;
                 GitProcess.Run(state.Root, command + " --pathspec-from-file=- --pathspec-file-nul", token,
                     input: string.Join("\0", affected) + "\0", environment: env, gitOptions: isolated, finishNaturally: true);
             }
             string after = Git("write-tree", token, env: env, options: isolated).Trim();
+            // Revert compares the selected working copies to the versions in the real index.
+            if (revert)
+            {
+                (before, after) = (after, before);
+                baseTree = before;
+            }
             string endpoints = baseTree + " " + after + " --";
             string diffArgs = "diff --no-color --no-ext-diff --no-textconv --no-renames --ignore-submodules=none ";
             string[] paths = GitProcess.Run(state.Root, diffArgs + "--name-only -z " + endpoints, token)
@@ -82,13 +100,28 @@ namespace UnityGitControl.GitCli
             if (paths.Length == 0) throw new IOException("There are no changes to " + action.ToString().ToLowerInvariant() + ".");
             if (action != LocalAction.Commit && paths.Any(p => !affected.Contains(p)))
                 throw new IOException("The selection expands to other paths. Refresh and select the individual files.");
+            if (revert && paths.Length != affected.Count) Stale();
             string diff = includePatch ? GitProcess.Run(state.Root, diffArgs + "--patch --full-index " + endpoints, token, preview: true) : "";
             return new LocalReview(action, state, before, after, diff, selection, paths, affected,
-                selected.Any(p => p.Staged && p.Unstaged));
+                selected.Any(p => p.Staged && p.Unstaged), revert ? paths.Select(p => workingHashes[p]).ToArray() : null);
+        }
+
+        internal string Revert(LocalReview review, Action<IReadOnlyDictionary<string, string>> beforeWrite)
+        {
+            if (review.Action != LocalAction.Revert) throw new ArgumentException("Expected a Revert review.");
+            string index = IndexPath(CancellationToken.None);
+            using (new FileStream(index + ".lock", FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            try
+            {
+                if (!review.Matches(Review(LocalAction.Revert, review.Selection.ToArray(), CancellationToken.None, includePatch: false))) Stale();
+                return RevertFiles.Restore(review, index, beforeWrite);
+            }
+            finally { File.Delete(index + ".lock"); }
         }
 
         public string Apply(LocalReview review, string message, bool includeExtras, CancellationToken token)
         {
+            if (review.Action == LocalAction.Revert) throw new InvalidOperationException("Revert requires a Unity checkout safety check.");
             if (review.Action == LocalAction.Commit)
             {
                 if (string.IsNullOrWhiteSpace(message)) throw new IOException("Enter a commit message.");
