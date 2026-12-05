@@ -118,7 +118,8 @@ namespace UnityGitControl.Editor
                 {
                     guids = restorations;
                     beforeWrite();
-                }), () => CheckoutSafety.CheckRestoredGuids(guids));
+                }), () => CheckoutSafety.CheckRestoredGuids(guids),
+                CheckoutSafety.MissingDataAssets(review.ProjectPrefix, review.Paths, review.WorkingHashes));
         });
 
         internal static Task<T> RunSync<T>(Func<RemoteSync, T> operation) =>
@@ -173,9 +174,9 @@ namespace UnityGitControl.Editor
         });
 
         internal static async Task<string> ApplyCheckout(string prefix, string[] paths, string message, Func<Action, string> apply,
-            Action checkBeforeWrite = null)
+            Action checkBeforeWrite = null, string[] restoredAssets = null)
         {
-            CheckoutSafety.CheckEditor(prefix, paths);
+            CheckoutSafety.CheckEditor(prefix, paths, restoringMissingAssets: restoredAssets != null);
             var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var permission = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var worker = Task.Run(() => apply(() =>
@@ -192,7 +193,7 @@ namespace UnityGitControl.Editor
                 AssetDatabase.DisallowAutoRefresh();
                 suppressing = true;
                 EditorUtility.DisplayProgressBar("Unity Git Control", message, 0.5f);
-                CheckoutSafety.CheckEditor(prefix, paths);
+                CheckoutSafety.CheckEditor(prefix, paths, restoringMissingAssets: restoredAssets != null);
                 checkBeforeWrite?.Invoke();
                 writing = true;
                 permission.SetResult(true);
@@ -214,7 +215,12 @@ namespace UnityGitControl.Editor
                 {
                     EditorUtility.ClearProgressBar();
                     if (suppressing) AssetDatabase.AllowAutoRefresh();
-                    if (writing) AssetDatabase.Refresh();
+                    if (writing && restoredAssets == null) AssetDatabase.Refresh();
+                    if (writing && restoredAssets != null)
+                    {
+                        foreach (string asset in restoredAssets)
+                            if (File.Exists(asset)) AssetDatabase.ImportAsset(asset, ImportAssetOptions.ForceSynchronousImport);
+                    }
                 }
             }
         }

@@ -115,21 +115,24 @@ namespace UnityGitControl.Tests
         }
 
         [UnityTest]
-        public IEnumerator RevertDeletedAssetRestoresOriginalGuidAndRefusesAnAssetMovedInUnity()
+        public IEnumerator RevertDeletedMaterialPreservesDirtySceneAndTerrainAndRefusesAnAssetMovedInUnity()
         {
             string folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder("Assets", "Revert-" + Guid.NewGuid().ToString("N")));
             string repo = Path.GetFullPath(folder);
             string gitDir = Path.Combine(Path.GetTempPath(), "ugc-revert-test-" + Guid.NewGuid().ToString("N"));
-            const string asset = "Assets/Original.txt";
+            const string asset = "Assets/New Terrain Material.mat";
             string path = folder + "/" + asset;
-            string moved = folder + "/Moved.txt";
+            string moved = folder + "/Moved.mat";
             string Git(string args) => GitProcess.Run(repo, args, CancellationToken.None, finishNaturally: true);
             try
             {
                 AssetDatabase.CreateFolder(folder, "Assets");
-                File.WriteAllText(path, "Unity asset");
-                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                var terrain = new TerrainData();
+                AssetDatabase.CreateAsset(terrain, folder + "/Terrain.asset");
+                Assert.That(EditorSceneManager.SaveScene(scene, folder + "/TerrainTesting.unity"), Is.True);
+                AssetDatabase.CreateAsset(new Material(Shader.Find("Sprites/Default")), path);
                 string guid = AssetDatabase.AssetPathToGUID(path);
+                byte[] material = File.ReadAllBytes(path);
                 byte[] meta = File.ReadAllBytes(path + ".meta");
                 Git("init -q -b main --separate-git-dir " + GitProcess.Arg(gitDir));
                 Git("config core.autocrlf false");
@@ -137,6 +140,10 @@ namespace UnityGitControl.Tests
                 Git("add .");
                 Git("-c user.name=Fixture -c user.email=test@example.invalid -c commit.gpgSign=false commit -qm base");
                 Assert.That(AssetDatabase.MoveAsset(path, moved), Is.Empty);
+                var edit = new GameObject("Unsaved terrain scene edit");
+                EditorSceneManager.MarkSceneDirty(scene);
+                terrain.wavingGrassStrength = 0.37f;
+                EditorUtility.SetDirty(terrain);
 
                 var changes = new LocalChanges(repo);
                 System.Threading.Tasks.Task<string> Revert()
@@ -145,12 +152,13 @@ namespace UnityGitControl.Tests
                     Assert.That(review.Paths, Is.EquivalentTo(new[] { asset, asset + ".meta" }));
                     // This disposable Git root sits inside the host's Assets directory.
                     IReadOnlyDictionary<string, string> guids = null;
-                    return RepositorySession.ApplyCheckout("", review.Paths.Select(p => folder + "/" + p).ToArray(),
+                    string[] paths = review.Paths.Select(p => folder + "/" + p).ToArray();
+                    return RepositorySession.ApplyCheckout("", paths,
                         "Test reviewed Revert", beforeWrite => changes.Revert(review, entries =>
                         {
                             guids = entries.ToDictionary(p => folder + "/" + p.Key, p => p.Value);
                             beforeWrite();
-                        }), () => CheckoutSafety.CheckRestoredGuids(guids));
+                        }), () => CheckoutSafety.CheckRestoredGuids(guids), CheckoutSafety.MissingDataAssets("", paths, review.WorkingHashes));
                 }
 
                 var blocked = Revert();
@@ -162,13 +170,18 @@ namespace UnityGitControl.Tests
                 var restore = Revert();
                 while (!restore.IsCompleted) yield return null;
                 Assert.That(restore.GetAwaiter().GetResult(), Does.StartWith("Reverted 2"));
-                Assert.That(AssetDatabase.LoadAssetAtPath<TextAsset>(path).text, Is.EqualTo("Unity asset"));
+                Assert.That(AssetDatabase.LoadAssetAtPath<Material>(path), Is.Not.Null);
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(material));
                 Assert.That(File.ReadAllBytes(path + ".meta"), Is.EqualTo(meta));
                 Assert.That(AssetDatabase.GUIDToAssetPath(guid), Is.EqualTo(path));
+                Assert.That(scene.isDirty && edit != null && edit.scene == scene, Is.True);
+                Assert.That(EditorUtility.IsDirty(terrain), Is.True);
+                Assert.That(terrain.wavingGrassStrength, Is.EqualTo(0.37f).Within(0.0001f));
                 Assert.That(Git("status --porcelain"), Is.Empty);
             }
             finally
             {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 AssetDatabase.DeleteAsset(folder);
                 if (Directory.Exists(gitDir))
                 {
@@ -176,6 +189,42 @@ namespace UnityGitControl.Tests
                         File.SetAttributes(entry, FileAttributes.Normal);
                     Directory.Delete(gitDir, true);
                 }
+            }
+        }
+
+        [Test]
+        public void ScopedRevertRequiresOnlyMissingDataFilesFromTheOpenProject()
+        {
+            const string prefix = "Unity Project/";
+            string path = prefix + "Assets/Terrain.mat";
+            Assert.That(CheckoutSafety.MissingDataAssets(prefix, new[] { path, path + ".meta" }, new string[2]),
+                Is.EqualTo(new[] { "Assets/Terrain.mat" }));
+            Assert.That(CheckoutSafety.MissingDataAssets(prefix, new[] { path, path + ".meta" }, new[] { (string)null, "modified" }), Is.Null);
+            foreach (string broad in new[] { path + ".meta", prefix + "Assets/Code.cs", prefix + "Packages/manifest.json",
+                         "Peer/Assets/Other.mat", prefix + "ProjectSettings/QualitySettings.asset" })
+                Assert.That(CheckoutSafety.MissingDataAssets(prefix, new[] { broad }, new string[1]), Is.Null, broad);
+        }
+
+        [Test]
+        public void ScopedRevertProtectsAnAffectedLoadedSceneAndDirtyAsset()
+        {
+            string path = AssetDatabase.GenerateUniqueAssetPath("Assets/Touched.mat");
+            string scenePath = AssetDatabase.GenerateUniqueAssetPath("Assets/Touched.unity");
+            try
+            {
+                Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+                var material = new Material(Shader.Find("Sprites/Default"));
+                AssetDatabase.CreateAsset(material, path);
+                EditorUtility.SetDirty(material);
+                foreach (string target in new[] { path, path + ".meta", scenePath, scenePath + ".meta" })
+                    Assert.That(() => CheckoutSafety.CheckEditor("Nested/", new[] { "Nested/" + target }, restoringMissingAssets: true),
+                        Throws.InvalidOperationException.With.Message.Contains(target.Replace(".meta", "")));
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(scenePath);
+                AssetDatabase.DeleteAsset(path);
             }
         }
 

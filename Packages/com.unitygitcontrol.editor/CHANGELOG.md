@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Restore a deleted tracked asset and its metadata or discard selected unstaged edits with **Revert…** in Pending Changes. The preview shows the paths and the working-file changes you are about to apply.
+- Recover deleted data assets such as terrain materials while unrelated scenes and assets have unsaved edits. Revert checks and imports the restored paths individually.
 
 - Pull, branch switching and reviewed merge application list Editor-memory blockers together. An unrelated checkout can proceed with a dirty imported shader or generated font atlas under `Assets/` when its importer is clean.
 - Dirty shaders in embedded and local `file:` packages now block checkout, including when the incoming paths look unrelated. A local package's `Packages/…` path in Unity can differ from its path in Git.

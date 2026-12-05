@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using UnityEditor;
 using UnityEditor.PackageManager;
 using UnityEditor.SceneManagement;
@@ -10,13 +11,44 @@ namespace UnityGitControl.Editor
 {
     internal static class CheckoutSafety
     {
+        // These data files can be imported individually. Code, plugins, settings and unknown
+        // formats retain the project-wide checkout checks because importing them can reload the Editor.
+        private static readonly HashSet<string> dataExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".mat", ".asset", ".unity", ".prefab", ".anim", ".controller", ".overrideController", ".playable",
+            ".fbx", ".obj", ".glb", ".gltf", ".png", ".jpg", ".jpeg", ".tga", ".tif", ".tiff", ".psd",
+            ".exr", ".hdr", ".wav", ".mp3", ".ogg", ".aiff", ".ttf", ".otf", ".txt"
+        };
+
+        internal static string[] MissingDataAssets(string prefix, IReadOnlyList<string> paths, IReadOnlyList<string> workingHashes)
+        {
+            if (paths.Count == 0 || workingHashes.Count != paths.Count) return null;
+            var sources = new HashSet<string>(StringComparer.Ordinal);
+            var owners = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < paths.Count; i++)
+            {
+                if (workingHashes[i] != null || !paths[i].StartsWith(prefix + "Assets/", StringComparison.Ordinal)) return null;
+                string path = paths[i].Substring(prefix.Length);
+                bool meta = path.EndsWith(".meta", StringComparison.Ordinal);
+                string owner = meta ? path.Substring(0, path.Length - 5) : path;
+                if (!dataExtensions.Contains(Path.GetExtension(owner))) return null;
+                owners.Add(owner);
+                if (!meta) sources.Add(owner);
+            }
+            // Metadata alone could replace the GUID of a live asset or folder.
+            if (!sources.SetEquals(owners)) return null;
+            var assets = new string[sources.Count];
+            sources.CopyTo(assets);
+            return assets;
+        }
+
         internal static void CheckEnvironment()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
                 throw new InvalidOperationException("Checkout requires Edit Mode with compilation and asset import finished.");
         }
 
-        internal static void CheckEditor(string prefix, string[] incoming)
+        internal static void CheckEditor(string prefix, string[] incoming, bool restoringMissingAssets = false)
         {
             CheckEnvironment();
             var blockers = new SortedSet<string>(StringComparer.Ordinal);
@@ -26,15 +58,18 @@ namespace UnityGitControl.Editor
             for (int i = 0; i < SceneManager.sceneCount; i++)
             {
                 var scene = SceneManager.GetSceneAt(i);
-                if (scene.isDirty) blockers.Add("Save unsaved scene changes in " +
+                bool touched = !string.IsNullOrEmpty(scene.path) && TouchesAsset(paths, prefix,
+                    restoringMissingAssets ? ProjectAssetPath(scene.path) : scene.path);
+                if (scene.isDirty && (!restoringMissingAssets || touched)) blockers.Add("Save unsaved scene changes in " +
                     (string.IsNullOrEmpty(scene.path) ? "the untitled scene" : scene.path) + ".");
-                if (!string.IsNullOrEmpty(scene.path) && TouchesAsset(paths, prefix, scene.path))
+                if (touched)
                     blockers.Add("Close the scene that would change on disk: " + scene.path);
             }
             foreach (var asset in Resources.FindObjectsOfTypeAll<UnityEngine.Object>())
             {
                 if (!EditorUtility.IsPersistent(asset) || !EditorUtility.IsDirty(asset)) continue;
                 string path = AssetDatabase.GetAssetPath(asset);
+                if (restoringMissingAssets && !TouchesAsset(paths, prefix, ProjectAssetPath(path))) continue;
                 bool inAssets = path.StartsWith("Assets/", StringComparison.Ordinal);
                 if (!inAssets && !IsEditablePackageAsset(path) && !path.StartsWith("ProjectSettings/", StringComparison.Ordinal)) continue;
                 if (inAssets && IsGeneratedImportObject(asset, path) && !TouchesAsset(paths, prefix, path)) continue;
@@ -44,6 +79,17 @@ namespace UnityGitControl.Editor
                 throw new InvalidOperationException("Checkout blocked by Unity. Review these items together:\n" +
                     string.Join("\n", blockers) + "\nSave edits you want to keep and review Pending Changes. " +
                     "If a flag persists after saving, see 'When Unity blocks a checkout' in the package documentation.");
+        }
+
+        private static string ProjectAssetPath(string path)
+        {
+            // A local package may expose source files under a virtual Packages/ path.
+            if (!path.StartsWith("Packages/", StringComparison.Ordinal)) return path;
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path);
+            if (package?.source != PackageSource.Local) return path;
+            string physical = Path.GetFullPath(Path.Combine(package.resolvedPath, path.Substring(package.assetPath.Length).TrimStart('/'))).Replace('\\', '/');
+            string assets = Application.dataPath + "/";
+            return physical.StartsWith(assets, StringComparison.OrdinalIgnoreCase) ? "Assets/" + physical.Substring(assets.Length) : path;
         }
 
         private static bool TouchesAsset(HashSet<string> paths, string prefix, string path)
