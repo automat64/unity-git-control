@@ -84,6 +84,9 @@
 .ugc-details, .ugc-notice { padding: 3px 2px; margin: 0; white-space: normal; }
 .ugc-preview { height: 150px; }
 #commit-message { height: 59px; margin: 2px 0; }
+#review-Commit { align-self: stretch; margin: 3px 0 6px; min-height: 23px; }
+#change-inspector > ScrollView { flex-grow: 1; min-height: 0; }
+#review-diff-path { margin: 2px 0 4px; }
 .ugc-actions, .ugc-toolbar {
     flex-direction: row;
     align-items: center;

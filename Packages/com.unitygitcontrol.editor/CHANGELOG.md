@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Stage and unstage checked groups from the file list. Select a staged group to inspect the asset or metadata diff and commit just the checked staged groups. Clear the selection to commit everything staged.
+- Right-click a new untracked file in Pending Changes and choose **Delete permanently…** to review and remove it with its untracked metadata.
+
 - Restore a deleted tracked asset and its metadata or discard selected unstaged edits with **Revert…** in Pending Changes. The preview shows the paths and the working-file changes you are about to apply.
 - Recover deleted data assets such as terrain materials while unrelated scenes and assets have unsaved edits. Revert checks and imports the restored paths individually.
 

@@ -30,6 +30,9 @@ printf '%s\n' ""$input"" | while read -r old new ref; do
     if test -n ""$UGC_PARENT""; then expected=""$new $UGC_PARENT""; fi
     test ""$parents"" = ""$expected"" || reject
     git diff --cached --quiet --no-ext-diff --ignore-submodules=none ""$UGC_TREE"" -- || reject
+    if test -n ""$UGC_REAL_INDEX""; then
+        GIT_INDEX_FILE=""$UGC_REAL_INDEX"" git --no-optional-locks diff --cached --quiet --no-ext-diff --ignore-submodules=none ""$UGC_INDEX_TREE"" -- || reject
+    fi
     printf '%s' ""$new"" > ""$UGC_RECEIPT""
 done
 ";
@@ -60,10 +63,24 @@ done
                     ["UGC_HOOKS"] = hooks.Replace('\\', '/'),
                     ["UGC_REF"] = "refs/heads/" + review.Branch,
                     ["UGC_PARENT"] = review.Head == "(initial)" ? "" : review.Head,
-                    ["UGC_TREE"] = review.Before,
+                    ["UGC_TREE"] = review.After,
+                    ["UGC_INDEX_TREE"] = review.Before,
+                    ["UGC_REAL_INDEX"] = "",
                     ["UGC_RECEIPT"] = receipt.Replace('\\', '/')
                 };
                 string config = "-c \"core.hooksPath=" + dir.Replace('\\', '/') + "\" ";
+                if (review.Before != review.After)
+                {
+                    // Commit the selected staged blobs from a private index. The real index
+                    // already has the desired post-commit entries, including the other staged files.
+                    env["UGC_REAL_INDEX"] = RunGit("rev-parse --path-format=absolute --git-path index", token).Replace('\\', '/');
+                    env["GIT_INDEX_FILE"] = Path.Combine(dir, "selected.index");
+                    // A one-tree merge preserves stat data for unchanged entries. Rebuilding
+                    // the private index from scratch makes commit run clean filters on those files.
+                    File.Copy(env["UGC_REAL_INDEX"], env["GIT_INDEX_FILE"]);
+                    GitProcess.Run(review.Root, "read-tree -m " + review.After, token, environment: env,
+                        gitOptions: "-c " + GitProcess.Arg("core.hooksPath=" + dir + "/no-hooks") + " ", finishNaturally: true);
+                }
                 GitProcess.Run(review.Root, "hook run reference-transaction -- ugc-probe", token, environment: env, gitOptions: config, finishNaturally: true);
                 if (!File.Exists(receipt) || File.ReadAllText(receipt) != "verified")
                     throw new IOException("Git could not run the commit review guard.");
@@ -74,13 +91,13 @@ done
                         token, input: message + "\n", environment: env, gitOptions: config, finishNaturally: true);
                 }
                 catch (IOException) when (File.Exists(receipt) && RunGit("rev-parse HEAD", CancellationToken.None) == File.ReadAllText(receipt)
-                    && RunGit("rev-parse HEAD^{tree}", CancellationToken.None) == review.Before)
+                    && RunGit("rev-parse HEAD^{tree}", CancellationToken.None) == review.After)
                 {
                     return "Committed locally: " + File.ReadAllText(receipt) + ". Git reported a subsequent error. Inspect hooks and repository state.";
                 }
                 if (!File.Exists(receipt)) throw new IOException("Commit outcome needs verification. Inspect Git history before retrying.");
                 string commit = File.ReadAllText(receipt);
-                if (RunGit("rev-parse HEAD", CancellationToken.None) != commit || RunGit("rev-parse HEAD^{tree}", CancellationToken.None) != review.Before)
+                if (RunGit("rev-parse HEAD", CancellationToken.None) != commit || RunGit("rev-parse HEAD^{tree}", CancellationToken.None) != review.After)
                     throw new IOException("HEAD changed after commit. Inspect Git history before retrying.");
                 return "Committed locally: " + commit;
             }

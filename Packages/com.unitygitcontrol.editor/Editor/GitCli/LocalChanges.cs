@@ -19,12 +19,14 @@ namespace UnityGitControl.GitCli
         private string IndexPath(CancellationToken token) =>
             Git("rev-parse --path-format=absolute --git-path index", token).TrimEnd('\r', '\n');
 
+        internal SetupCheck CommitIdentity(CancellationToken token) => GitSetup.CommitIdentity(args => Git(args, token));
+
         private static void Stale() => throw new IOException("Repository or selection changed. A fresh review is required.");
 
         public LocalReview Review(LocalAction action, string[] selection, CancellationToken token) =>
             Review(action, selection, token, includePatch: true);
 
-        private LocalReview Review(LocalAction action, string[] selection, CancellationToken token, bool includePatch)
+        internal LocalReview Review(LocalAction action, string[] selection, CancellationToken token, bool includePatch)
         {
             string index = IndexPath(token);
             string scratch = index + ".ugc-" + Guid.NewGuid().ToString("N");
@@ -38,9 +40,10 @@ namespace UnityGitControl.GitCli
             if (state.Operation != null || state.Groups.SelectMany(g => g.Members).Any(p => p.Conflict))
                 throw new IOException("Finish the current Git operation or resolve conflicts before using local changes.");
             if (state.Branch == "(detached)") throw new IOException("Switch to a local branch before making changes.");
+            if (action == LocalAction.Delete) return UntrackedFiles.Review(state, selection, token);
             if (action == LocalAction.Commit)
             {
-                var identity = GitSetup.CommitIdentity(args => Git(args, token));
+                var identity = CommitIdentity(token);
                 if (identity.Status == SetupStatus.Blocked) throw new IOException(identity.Detail);
             }
             var keys = new HashSet<string>(selection, StringComparer.Ordinal);
@@ -60,6 +63,7 @@ namespace UnityGitControl.GitCli
             var workingHashes = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var path in selected)
             {
+                if (action == LocalAction.CommitSelected && !path.Staged) continue;
                 if (revert)
                 {
                     if (!path.CanRevert) continue;
@@ -69,7 +73,10 @@ namespace UnityGitControl.GitCli
                 }
                 if (action == LocalAction.Stage && !path.Unstaged && !path.Untracked) continue;
                 if (action == LocalAction.Unstage && !path.Staged) continue;
-                if (path.Path.EndsWith("/", StringComparison.Ordinal) || path.Submodule?.StartsWith("S", StringComparison.Ordinal) == true)
+                // A staged gitlink is an immutable index entry. Committing it does not
+                // enter or update the submodule's working tree.
+                if (path.Path.EndsWith("/", StringComparison.Ordinal) ||
+                    (action != LocalAction.CommitSelected && path.Submodule?.StartsWith("S", StringComparison.Ordinal) == true))
                     throw new IOException("Manage nested repositories and submodules separately.");
                 affected.Add(path.Path);
                 if (path.OriginalPath != null && (action == LocalAction.Stage ? path.XY[1] == 'R' : path.XY[0] == 'R'))
@@ -77,7 +84,15 @@ namespace UnityGitControl.GitCli
             }
             string headTree = state.Head == "(initial)"
                 ? GitProcess.Run(project, "hash-object -w -t tree --stdin", token, input: "", finishNaturally: true).Trim() : state.Head;
-            if (action == LocalAction.Commit)
+            if (action == LocalAction.CommitSelected)
+            {
+                if (affected.Count == 0) throw new IOException("Select a staged change to commit.");
+                baseTree = headTree;
+                Git("read-tree " + headTree, token, env: env, options: isolated);
+                GitProcess.Run(state.Root, "restore --staged --source=" + before + " --pathspec-from-file=- --pathspec-file-nul",
+                    token, input: string.Join("\0", affected) + "\0", environment: env, gitOptions: isolated, finishNaturally: true);
+            }
+            else if (action == LocalAction.Commit)
                 baseTree = headTree;
             else
             {
@@ -119,12 +134,44 @@ namespace UnityGitControl.GitCli
             finally { File.Delete(index + ".lock"); }
         }
 
+        internal string Delete(LocalReview review, Action beforeWrite)
+        {
+            if (review.Action != LocalAction.Delete) throw new ArgumentException("Expected a deletion review.");
+            string index = IndexPath(CancellationToken.None);
+            using (new FileStream(index + ".lock", FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            try
+            {
+                if (!review.Matches(Review(LocalAction.Delete, review.Selection.ToArray(), CancellationToken.None))) Stale();
+                beforeWrite();
+                return UntrackedFiles.Delete(review, index);
+            }
+            finally { File.Delete(index + ".lock"); }
+        }
+
+        internal static string FileDiff(LocalReview review, string path, CancellationToken token)
+        {
+            if (!review.Paths.Contains(path, StringComparer.Ordinal)) throw new IOException("Select a file in this review.");
+            string from = review.IsCommit ? review.Head : review.Before;
+            if (from == "(initial)") from = GitProcess.Run(review.Root, "hash-object -t tree --stdin", token, input: "").Trim();
+            string endpoints = from + " " + review.After + " -- " + GitProcess.Arg(path);
+            const string diff = "diff --no-color --no-ext-diff --no-textconv --no-renames --ignore-submodules=none ";
+            if (GitProcess.Run(review.Root, diff + "--name-only -z " + endpoints, token) != path + "\0")
+                throw new IOException("This path also matches a directory in the other revision. Choose an individual changed file.");
+            return GitProcess.Run(review.Root, diff + endpoints, token, preview: true);
+        }
+
         public string Apply(LocalReview review, string message, bool includeExtras, CancellationToken token)
         {
-            if (review.Action == LocalAction.Revert) throw new InvalidOperationException("Revert requires a Unity checkout safety check.");
-            if (review.Action == LocalAction.Commit)
+            if (review.Action == LocalAction.Revert || review.Action == LocalAction.Delete)
+                throw new InvalidOperationException("Changing working files requires a Unity checkout safety check.");
+            if (review.IsCommit)
             {
                 if (string.IsNullOrWhiteSpace(message)) throw new IOException("Enter a commit message.");
+                if (review.Action == LocalAction.CommitSelected)
+                {
+                    var identity = CommitIdentity(token);
+                    if (identity.Status == SetupStatus.Blocked) throw new IOException(identity.Detail);
+                }
                 if (review.Extras.Count != 0 && !includeExtras) throw new IOException("Confirm the staged paths outside your selection.");
                 if (!review.Matches(Review(review.Action, review.Selection.ToArray(), token, includePatch: false))) Stale();
                 return GuardedCommit.Run(review, message, token);
@@ -141,8 +188,7 @@ namespace UnityGitControl.GitCli
                 var current = Prepare(review.Action, review.Selection.ToArray(), index, scratch, token, includePatch: false);
                 if (!review.Matches(current)) Stale();
                 token.ThrowIfCancellationRequested();
-                if (File.Exists(index)) File.Replace(scratch, index, null);
-                else File.Move(scratch, index);
+                PublishIndex(scratch, index, token);
             }
             finally
             {
@@ -161,6 +207,26 @@ namespace UnityGitControl.GitCli
                 throw new IOException("The index was updated. A hook or the follow-up check failed. Refresh and inspect the staged paths.", ex);
             }
             return review.Action == LocalAction.Stage ? "Staged reviewed paths." : "Unstaged reviewed paths.";
+        }
+
+        internal static void PublishIndex(string candidate, string index, CancellationToken token)
+        {
+            if (!File.Exists(index))
+            {
+                File.Move(candidate, index);
+                return;
+            }
+            // A Windows reader can briefly deny delete sharing even with Git's writer lock held.
+            // Retry only the atomic replacement while both original files still exist.
+            for (int attempt = 0; ; attempt++)
+            {
+                token.ThrowIfCancellationRequested();
+                try { File.Replace(candidate, index, null); return; }
+                catch (IOException) when (attempt < 5 && File.Exists(candidate) && File.Exists(index))
+                {
+                    Thread.Sleep(40 << attempt);
+                }
+            }
         }
     }
 }

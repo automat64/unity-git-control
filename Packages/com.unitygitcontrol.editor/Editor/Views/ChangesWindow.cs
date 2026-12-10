@@ -15,7 +15,7 @@ namespace UnityGitControl.Editor
         private enum Filter { All, Staged, Unstaged, Untracked, Conflicts }
         [SerializeField] private string activeTabName;
         private Filter filter;
-        private Label context, summary, rootName, emptyTitle, emptyHint, selectionLabel, selectionDetails;
+        private Label context, summary, rootName, emptyTitle, emptyHint;
         private VisualElement empty;
         private Toggle selectVisible;
         private ToolbarSearchField pathSearch;
@@ -37,14 +37,21 @@ namespace UnityGitControl.Editor
         private void OnDisable()
         {
             viewVersion++;
+            CancelLocalReads();
             RepositorySession.Changed -= Render;
             RepositorySession.Close();
         }
 
         public void CreateGUI()
         {
+            viewVersion++;
+            CancelLocalReads();
+            stagedState = null;
+            commitReview = review = diffReview = null;
+            running = false;
             rootVisualElement.Clear();
             var root = rootVisualElement;
+            root.SetEnabled(true);
             root.AddToClassList("ugc-workspace");
             root.EnableInClassList("ugc-light", !EditorGUIUtility.isProSkin);
             var sheet = AssetDatabase.LoadAssetAtPath<StyleSheet>("Packages/com.unitygitcontrol.editor/Editor/Views/Workspace.uss");
@@ -77,13 +84,19 @@ namespace UnityGitControl.Editor
 
             var body = WorkspaceUI.Box(changes, "ugc-split");
             var files = WorkspaceUI.Box(body, "ugc-main");
-            var inspector = new ScrollView { name = "change-inspector" };
+            var inspector = new VisualElement { name = "change-inspector" };
             inspector.AddToClassList("ugc-inspector");
             body.Add(inspector);
 
             var toolbar = new Toolbar();
             toolbar.AddToClassList("ugc-toolbar");
-            toolbar.Add(new ToolbarButton(() => { RepositorySession.Refresh(); recheckSetup(); }) { text = "Refresh" });
+            toolbar.Add(new ToolbarButton(() =>
+            {
+                stagedState = null;
+                UpdateSelection();
+                RepositorySession.Refresh();
+                recheckSetup();
+            }) { name = "refresh-changes", text = "Refresh" });
             var filterField = new EnumField(filter) { tooltip = "Show groups containing a matching path" };
             filterField.RegisterValueChangedCallback(e =>
             {
@@ -92,6 +105,7 @@ namespace UnityGitControl.Editor
                 Render();
             });
             toolbar.Add(filterField);
+            localActions = WorkspaceUI.Box(toolbar, "ugc-actions");
             files.Add(toolbar);
             pathSearch = WorkspaceUI.Search(toolbar, "change-search", "Filter paths");
             pathSearch.RegisterValueChangedCallback(_ =>
@@ -122,11 +136,6 @@ namespace UnityGitControl.Editor
             empty.Add(emptyHint);
             summary = WorkspaceUI.Cell(files, "ugc-footer");
             summary.name = "summary";
-            selectionLabel = WorkspaceUI.Cell(inspector, "ugc-section", "Selection");
-            selectionDetails = TextLabel();
-            selectionDetails.AddToClassList("ugc-details");
-            inspector.Add(selectionDetails);
-            CreateConflictPanel(inspector);
             CreateLocalActions(inspector);
             selectVisible.RegisterValueChangedCallback(e =>
             {
@@ -292,10 +301,15 @@ namespace UnityGitControl.Editor
                 var group = row.userData as ChangeGroup;
                 if (group == null) return;
                 string path = group.Members.Count == 1 ? group.Members[0].Path : group.Path;
+                if (group.IsUntracked)
+                    e.menu.AppendAction("Delete permanently…", _ => ReviewRow(group, LocalAction.Delete));
+                if (group.Members.Any(m => m.Unstaged || m.Untracked))
+                    e.menu.AppendAction("Review working changes…", _ => ReviewRow(group, LocalAction.Stage));
+                if (group.Members.Any(m => m.Staged))
+                    e.menu.AppendAction("Review staged changes", _ => ReviewRow(group, LocalAction.CommitSelected));
                 e.menu.AppendAction("Revert…", _ =>
                 {
-                    list.SetSelection(groups.IndexOf(group));
-                    BeginReview(LocalAction.Revert);
+                    ReviewRow(group, LocalAction.Revert);
                 }, group.CanRevert ? DropdownMenuAction.Status.Normal : DropdownMenuAction.Status.Disabled);
                 e.menu.AppendAction("View history", _ => browser.ShowPath(path));
                 if (group.Members.Count > 1)
@@ -348,18 +362,10 @@ namespace UnityGitControl.Editor
             });
             var members = selected.SelectMany(g => g.Members);
             SetConflictPaths(members.Where(m => m.Conflict).Select(m => m.Path).ToList());
-            rootVisualElement.Q<Button>("review-Stage").SetEnabled(members.Any(m => m.Untracked || m.Unstaged));
-            rootVisualElement.Q<Button>("review-Unstage").SetEnabled(members.Any(m => m.Staged));
-            rootVisualElement.Q<Button>("review-Revert").SetEnabled(selected.Count > 0 && selected.All(g => g.CanRevert));
-            rootVisualElement.Q<Button>("review-Commit").SetEnabled(displayedState?.Groups.Any(g => g.Members.Any(m => m.Staged)) == true);
+            UpdateLocalActions(selected);
             selectVisible.SetEnabled(groups?.Count > 0);
             selectVisible.SetValueWithoutNotify(selected.Count > 0 && selected.Count == groups?.Count);
             selectVisible.showMixedValue = selected.Count > 0 && selected.Count < groups?.Count;
-            selectionLabel.text = selected.Count == 0 ? "Selection" : selected.Count + (selected.Count == 1 ? " group selected" : " groups selected");
-            selectionDetails.text = selected.Count == 0 ? "Select files to inspect their Git status." :
-                string.Join("\n", selected.Take(3).SelectMany(g => g.Members.Select(m =>
-                    (m.OriginalPath == null ? "" : m.OriginalPath + " → ") + m.Path + "   ·   " + Describe(m)))) +
-                (selected.Count > 3 ? "\n+" + (selected.Count - 3) + " more groups" : "");
         }
 
         private static string Describe(ChangedPath path)

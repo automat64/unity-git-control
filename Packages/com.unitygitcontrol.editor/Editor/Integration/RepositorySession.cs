@@ -92,10 +92,10 @@ namespace UnityGitControl.Editor
         internal static Task OpenExternalDiff(string root, string parent, string commit, HistoryPath file, string tool) =>
             Task.Run(() => GitExternalDiff.Open(root, parent, commit, file, tool));
 
-        private static async Task<T> RunRead<T>(Func<string, CancellationToken, T> inspect)
+        private static async Task<T> RunRead<T>(Func<string, CancellationToken, T> inspect, CancellationToken cancellation = default)
         {
             var project = Directory.GetParent(Application.dataPath).FullName;
-            using var read = new CancellationTokenSource();
+            using var read = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             backgroundReads.Add(read);
             var token = read.Token;
             try
@@ -109,6 +109,20 @@ namespace UnityGitControl.Editor
 
         internal static Task<T> RunLocal<T>(Func<LocalChanges, T> operation) =>
             RunExclusive(project => Task.Run(() => operation(new LocalChanges(project))));
+
+        internal static Task<(LocalReview, SetupCheck)> ReadStaged(string[] groups, CancellationToken token) =>
+            RunRead((project, read) =>
+            {
+                var git = new LocalChanges(project);
+                return (git.Review(LocalAction.CommitSelected, groups, read, includePatch: false), git.CommitIdentity(read));
+            }, token);
+
+        internal static Task<string> ReadFileDiff(LocalReview review, string path, CancellationToken token) =>
+            RunRead((_, read) => LocalChanges.FileDiff(review, path, read), token);
+
+        internal static Task<string> DeleteUntracked(LocalReview review) => RunExclusive(project =>
+            ApplyCheckout(review.ProjectPrefix, new List<string>(review.Paths).ToArray(), "Deleting untracked files...",
+                beforeWrite => new LocalChanges(project).Delete(review, beforeWrite)));
 
         internal static Task<string> Revert(LocalReview review) => RunExclusive(project =>
         {
@@ -176,7 +190,7 @@ namespace UnityGitControl.Editor
         internal static async Task<string> ApplyCheckout(string prefix, string[] paths, string message, Func<Action, string> apply,
             Action checkBeforeWrite = null, string[] restoredAssets = null)
         {
-            CheckoutSafety.CheckEditor(prefix, paths, restoringMissingAssets: restoredAssets != null);
+            CheckoutSafety.CheckEditor(prefix, paths, restoredAssets != null);
             var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var permission = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var worker = Task.Run(() => apply(() =>
@@ -193,7 +207,7 @@ namespace UnityGitControl.Editor
                 AssetDatabase.DisallowAutoRefresh();
                 suppressing = true;
                 EditorUtility.DisplayProgressBar("Unity Git Control", message, 0.5f);
-                CheckoutSafety.CheckEditor(prefix, paths, restoringMissingAssets: restoredAssets != null);
+                CheckoutSafety.CheckEditor(prefix, paths, restoredAssets != null);
                 checkBeforeWrite?.Invoke();
                 writing = true;
                 permission.SetResult(true);

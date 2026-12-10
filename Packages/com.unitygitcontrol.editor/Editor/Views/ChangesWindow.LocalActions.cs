@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using UnityEditor.UIElements;
 using UnityEngine.UIElements;
 using UnityGitControl.Core;
@@ -10,149 +12,319 @@ namespace UnityGitControl.Editor
     public sealed partial class ChangesWindow
     {
         private const int PageSize = 5000;
-        private LocalReview review;
-        private RepositoryState displayedState;
-        private bool rebuilding;
+        private RepositoryState displayedState, stagedState;
+        private LocalReview review, commitReview, diffReview;
+        private string[] stagedKeys = Array.Empty<string>();
+        private CancellationTokenSource stagedRead, diffRead;
+        private bool rebuilding, running, stagedAll, identityReady;
         private int viewVersion, page;
         private string previewText;
-        private Label feedback, pageNumber;
-        private VisualElement panel, localActions;
-        private TextField preview, message;
-        private Toggle includeExtras;
-        private Button apply;
+        private VisualElement localActions, commitBox, confirmation, diffBox, pages, external;
+        private TextField message, preview;
+        private Label feedback, stagedNotice, confirmationPaths, diffTitle, pageNumber;
+        private Button stage, unstage, revert, commit, apply;
         private DropdownField diffPath;
 
         private void CreateLocalActions(VisualElement parent)
         {
-            message = new TextField { multiline = true, name = "commit-message", tooltip = "Commit message" };
-            message.textEdition.placeholder = "Write a commit message…";
-            WorkspaceUI.Cell(parent, "ugc-section", "Commit message");
-            parent.Add(message);
-            WorkspaceUI.Cell(parent, "ugc-section", "Review changes");
-            localActions = WorkspaceUI.Box(parent, "ugc-actions");
-            foreach (LocalAction action in Enum.GetValues(typeof(LocalAction)))
+            Button ActionButton(LocalAction action)
             {
-                var button = new ToolbarButton(() => BeginReview(action))
-                {
-                    name = "review-" + action, text = action + "…", tooltip = action == LocalAction.Revert
-                        ? "Restore modified or deleted working files from the index. Unstage a staged deletion first."
-                        : "Review " + action.ToString().ToLowerInvariant() + " before applying"
-                };
+                var button = new ToolbarButton(() => BeginReview(action)) { name = "review-" + action,
+                    text = action == LocalAction.Revert ? "Revert…" : action.ToString() };
                 localActions.Add(button);
+                return button;
             }
+            stage = ActionButton(LocalAction.Stage);
+            unstage = ActionButton(LocalAction.Unstage);
+            revert = ActionButton(LocalAction.Revert);
+            commitBox = new VisualElement();
+            parent.Add(commitBox);
+            WorkspaceUI.Cell(commitBox, "ugc-section", "Commit message");
+            message = new TextField { multiline = true, name = "commit-message" };
+            commitBox.Add(message);
+            commit = new Button(() => ApplyReview(commitReview)) { name = "review-Commit" };
+            commitBox.Add(commit);
+            stagedNotice = TextLabel();
+            stagedNotice.name = "staged-notice";
+            stagedNotice.AddToClassList("ugc-notice");
+            commitBox.Add(stagedNotice);
+            SetStagedNotice("");
+            message.RegisterValueChangedCallback(_ => UpdateCommitButton());
 
+            var detail = new ScrollView();
+            parent.Add(detail);
             feedback = TextLabel();
             feedback.name = "local-result";
             feedback.AddToClassList("ugc-notice");
-            feedback.text = "Review the affected paths before applying an action.";
-            parent.Add(feedback);
-            panel = new VisualElement();
-            parent.Add(panel);
-            preview = new TextField { multiline = true, isReadOnly = true, name = "local-preview" };
+            detail.Add(feedback);
+            confirmation = new VisualElement();
+            detail.Add(confirmation);
+            var buttons = WorkspaceUI.Box(confirmation, "ugc-actions");
+            apply = new Button(() => ApplyReview(review)) { name = "apply-review" };
+            buttons.Add(apply);
+            buttons.Add(new Button(() => ClearReview("Review cancelled.")) { text = "Cancel", name = "cancel-review" });
+            confirmationPaths = TextLabel();
+            confirmation.Add(confirmationPaths);
+            confirmation.style.display = DisplayStyle.None;
+            CreateConflictPanel(detail);
+
+            diffBox = new VisualElement();
+            detail.Add(diffBox);
+            diffTitle = WorkspaceUI.Cell(diffBox, "ugc-section");
+            diffPath = new DropdownField { name = "review-diff-path", tooltip = "Choose a file to compare" };
+            diffBox.Add(diffPath);
+            diffPath.RegisterValueChangedCallback(_ => ReadDiff());
+            preview = new TextField { name = "local-preview", multiline = true, isReadOnly = true };
             preview.AddToClassList("ugc-preview");
             preview.verticalScrollerVisibility = ScrollerVisibility.Auto;
-            panel.Add(preview);
-            var pages = new Toolbar();
-            pages.Add(new ToolbarButton(() => ShowPage(page - 1)) { text = "Previous" });
+            diffBox.Add(preview);
+            pages = WorkspaceUI.Box(diffBox, "ugc-actions");
+            pages.Add(new Button(() => ShowPage(page - 1)) { text = "Previous" });
             pageNumber = TextLabel();
             pages.Add(pageNumber);
-            pages.Add(new ToolbarButton(() => ShowPage(page + 1)) { text = "Next" });
-            panel.Add(pages);
-            diffPath = new DropdownField("Compare file") { name = "review-diff-path" };
-            panel.Add(diffPath);
-            panel.Add(new ExternalDiffControl("review-external-diff", tool => RepositorySession.OpenExternalDiff(review, diffPath.value, tool)));
-            includeExtras = new Toggle("Include all listed staged paths outside my selection") { name = "include-extras" };
+            pages.Add(new Button(() => ShowPage(page + 1)) { text = "Next" });
+            external = new ExternalDiffControl("review-external-diff", tool => RepositorySession.OpenExternalDiff(diffReview, diffPath.value, tool));
+            diffBox.Add(external);
+            diffBox.style.display = DisplayStyle.None;
+            list.selectionChanged += _ => { if (!rebuilding && review != null) ClearReview(""); };
+        }
 
-            panel.Add(includeExtras);
-            apply = new Button(ApplyReview) { name = "apply-review" };
-            panel.Add(apply);
-            panel.Add(new Button(() => ClearReview("Review closed.")) { text = "Cancel" });
-            includeExtras.RegisterValueChangedCallback(_ => UpdateApply());
-            message.RegisterValueChangedCallback(_ => UpdateApply());
-            list.selectionChanged += _ =>
+        private void UpdateLocalActions(List<ChangeGroup> selected)
+        {
+            stage.SetEnabled(selected.Any(g => g.Members.Any(m => m.Unstaged || m.Untracked)));
+            unstage.SetEnabled(selected.Any(g => g.Members.Any(m => m.Staged)));
+            revert.SetEnabled(selected.Count > 0 && selected.All(g => g.CanRevert));
+            var all = displayedState?.Groups.Where(g => g.Members.Any(m => m.Staged)).ToArray() ?? Array.Empty<ChangeGroup>();
+            bool commitAll = selected.Count == 0;
+            var scope = commitAll ? all : selected.Where(g => g.Members.Any(m => m.Staged)).ToArray();
+            message.SetEnabled(all.Length > 0);
+            message.textEdition.placeholder = all.Length == 0 ? "Stage changes to write a commit message" : "Write a commit message…";
+            commit.text = commitAll ? "Commit all staged (" + all.Length + ")" : "Commit selected (" + scope.Length + ")";
+            var keys = scope.Select(g => g.Path).OrderBy(p => p, StringComparer.Ordinal).ToArray();
+            if (displayedState != stagedState || commitAll != stagedAll || !stagedKeys.SequenceEqual(keys))
             {
-                if (!rebuilding && review != null) ClearReview("Selection changed. Start a fresh review.");
-            };
-            panel.style.display = DisplayStyle.None;
+                stagedRead?.Cancel();
+                stagedState = displayedState;
+                stagedAll = commitAll;
+                stagedKeys = keys;
+                commitReview = null;
+                SetStagedNotice("");
+                if (review == null) ShowDiff(null);
+                if (keys.Length > 0) ReadStaged(scope, keys, commitAll);
+            }
+            UpdateCommitButton();
+        }
+
+        private async void ReadStaged(ChangeGroup[] scope, string[] keys, bool commitAll)
+        {
+            var state = stagedState;
+            using var request = new CancellationTokenSource();
+            stagedRead = request;
+            try
+            {
+                await Task.Delay(100, request.Token);
+                var (snapshot, identity) = await RepositorySession.ReadStaged(keys, request.Token);
+                request.Token.ThrowIfCancellationRequested();
+                var expected = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var member in scope.SelectMany(g => g.Members).Where(p => p.Staged))
+                {
+                    expected.Add(member.Path);
+                    if (member.XY[0] == 'R') expected.Add(member.OriginalPath);
+                }
+                if (state.Head != snapshot.Head || state.Branch != snapshot.Branch || !expected.SetEquals(snapshot.Paths) ||
+                    (commitAll && snapshot.Before != snapshot.After))
+                {
+                    RepositorySession.Refresh();
+                    throw new InvalidOperationException("Staged files changed. Refresh Pending Changes.");
+                }
+                commitReview = snapshot;
+                identityReady = identity.Status != SetupStatus.Blocked;
+                commit.tooltip = identityReady ? "" : identity.Detail;
+                SetStagedNotice(identityReady ? "" : identity.Detail);
+                if (review == null) ShowDiff(snapshot);
+                UpdateCommitButton();
+            }
+            catch (OperationCanceledException)
+            {
+                if (!request.IsCancellationRequested)
+                {
+                    stagedState = null;
+                    rootVisualElement.schedule.Execute(UpdateSelection).StartingIn(120);
+                }
+            }
+            catch (Exception ex) { if (!request.IsCancellationRequested) SetStagedNotice(ex.Message); }
+            finally { if (stagedRead == request) stagedRead = null; }
+        }
+
+        private void SetStagedNotice(string notice)
+        {
+            stagedNotice.text = notice;
+            stagedNotice.style.display = notice.Length == 0 ? DisplayStyle.None : DisplayStyle.Flex;
+        }
+
+        private void UpdateCommitButton() => commit.SetEnabled(commitReview != null && identityReady && review == null && !running &&
+            !string.IsNullOrWhiteSpace(message.value));
+
+        private void CancelLocalReads()
+        {
+            stagedRead?.Cancel();
+            diffRead?.Cancel();
+        }
+
+        private void ShowDiff(LocalReview snapshot)
+        {
+            diffRead?.Cancel();
+            diffReview = snapshot;
+            bool visible = snapshot != null && snapshot.Action != LocalAction.Delete;
+            diffBox.style.display = visible ? DisplayStyle.Flex : DisplayStyle.None;
+            if (!visible) return;
+            diffTitle.text = snapshot.IsCommit ? "Staged diff" : "File diff";
+            diffPath.choices = snapshot.Paths.ToList();
+            diffPath.SetValueWithoutNotify(snapshot.Selection.Count == 1 ? snapshot.Paths[0] : "Choose a file…");
+            ReadDiff();
+        }
+
+        private async void ReadDiff()
+        {
+            diffRead?.Cancel();
+            bool hasPath = diffReview != null && diffReview.Paths.Contains(diffPath.value);
+            preview.style.display = external.style.display = hasPath ? DisplayStyle.Flex : DisplayStyle.None;
+            pages.style.display = DisplayStyle.None;
+            if (!hasPath) return;
+            using var request = new CancellationTokenSource();
+            diffRead = request;
+            preview.SetValueWithoutNotify("Reading diff…");
+            try
+            {
+                string text = await RepositorySession.ReadFileDiff(diffReview, diffPath.value, request.Token);
+                request.Token.ThrowIfCancellationRequested();
+                previewText = text;
+                ShowPage(0);
+            }
+            catch (OperationCanceledException)
+            {
+                if (!request.IsCancellationRequested)
+                {
+                    var snapshot = diffReview;
+                    string path = diffPath.value;
+                    rootVisualElement.schedule.Execute(() =>
+                    {
+                        if (diffReview == snapshot && diffPath.value == path && diffRead == null) ReadDiff();
+                    }).StartingIn(120);
+                }
+            }
+            catch (Exception ex) { if (!request.IsCancellationRequested) preview.SetValueWithoutNotify(ex.Message); }
+            finally { if (diffRead == request) diffRead = null; }
+        }
+
+        private void ShowPage(int requested)
+        {
+            int last = Math.Max(0, (previewText.Length - 1) / PageSize);
+            page = Math.Max(0, Math.Min(requested, last));
+            int start = page * PageSize;
+            preview.SetValueWithoutNotify(previewText.Substring(start, Math.Min(PageSize, previewText.Length - start)));
+            pages.style.display = last > 0 ? DisplayStyle.Flex : DisplayStyle.None;
+            pageNumber.text = (page + 1) + " / " + (last + 1);
         }
 
         private void ClearReview(string notice)
         {
             review = null;
-            message.SetEnabled(true);
-            previewText = null;
-            panel.style.display = DisplayStyle.None;
+            commitBox.style.display = DisplayStyle.Flex;
+            confirmation.style.display = DisplayStyle.None;
             feedback.text = notice;
+            ShowDiff(commitReview);
+            UpdateCommitButton();
         }
 
-        private async void BeginReview(LocalAction action)
+        private void ReviewRow(ChangeGroup group, LocalAction action)
         {
-            if (RepositorySession.Busy) return;
+            int index = groups.IndexOf(group);
+            if (index < 0)
+            {
+                ClearReview("The list changed. Select the file again.");
+                return;
+            }
+            list.SetSelection(index);
+            if (action == LocalAction.CommitSelected) ClearReview("");
+            else BeginReview(action, explicitReview: true);
+        }
+
+        private async void BeginReview(LocalAction action, bool explicitReview = false)
+        {
+            if (running || RepositorySession.Busy) return;
             int version = viewVersion;
             var keys = list.selectedItems.OfType<ChangeGroup>().Select(g => g.Path).ToArray();
-            ClearReview("Reading changes…");
+            running = true;
             rootVisualElement.SetEnabled(false);
             try
             {
-                var result = await RepositorySession.RunLocal(git => git.Review(action, keys, CancellationToken.None));
+                var (result, outcome) = await RepositorySession.RunLocal(git =>
+                {
+                    var prepared = git.Review(action, keys, CancellationToken.None, includePatch: false);
+                    bool direct = !explicitReview && !prepared.PartiallyStaged && (action == LocalAction.Stage || action == LocalAction.Unstage);
+                    return (prepared, direct ? git.Apply(prepared, "", false, CancellationToken.None) : null);
+                });
                 if (version != viewVersion) return;
+                if (outcome != null)
+                {
+                    stagedRead?.Cancel();
+                    commitReview = null;
+                    ClearReview(outcome);
+                    return;
+                }
                 review = result;
-                diffPath.choices = result.Paths.ToList();
-                diffPath.SetValueWithoutNotify(diffPath.choices[0]);
-                string extras = result.Extras.Count == 0 ? "" : "\nOutside selection:\n" + string.Join("\n", result.Extras) + "\n";
-                previewText = "Affected paths:\n" + string.Join("\n", result.Paths) + "\n" + extras + "\n" + result.Diff;
-                panel.style.display = DisplayStyle.Flex;
-                bool commit = action == LocalAction.Commit;
-                feedback.text = commit ? "Review the entire staged commit on " + result.Branch + "."
-                    : action == LocalAction.Revert ? "Deleted files will be restored. Unstaged edits to the listed files will be discarded. The staged versions are preserved."
-                    : result.PartiallyStaged ? "Partially staged files selected. Review the change to the staged version."
-                    : "Review the change to the index. Working files will be preserved.";
-                message.SetEnabled(commit);
-                includeExtras.style.display = result.Extras.Count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
-                includeExtras.SetValueWithoutNotify(false);
-                apply.text = commit ? "Commit locally" : action + " reviewed paths";
-                ShowPage(0);
-                UpdateApply();
+                commitBox.style.display = DisplayStyle.None;
+                confirmation.style.display = DisplayStyle.Flex;
+                confirmationPaths.text = string.Join("\n", result.Paths);
+                apply.text = action == LocalAction.Delete ? "Delete permanently" : action + " reviewed paths";
+                feedback.text = action == LocalAction.Delete ? "Git has no staged copy of these files. Permanently delete them from disk?"
+                    : action == LocalAction.Revert ? "Restore deleted files and discard unstaged edits to the listed files?"
+                    : result.PartiallyStaged && action == LocalAction.Unstage ? "Unstage these files and keep their current working copies?"
+                    : result.PartiallyStaged ? "Replace the staged versions with the current working copies?"
+                    : "Review the selected changes.";
+                ShowDiff(result);
             }
             catch (Exception ex) { if (version == viewVersion) ClearReview(ex.Message); }
-            finally { if (version == viewVersion) rootVisualElement.SetEnabled(true); }
+            finally { if (version == viewVersion) { running = false; rootVisualElement.SetEnabled(true); UpdateCommitButton(); } }
         }
 
-        private void ShowPage(int requested)
+        private async void ApplyReview(LocalReview approved)
         {
-            if (previewText == null) return;
-            int last = (previewText.Length - 1) / PageSize;
-            page = Math.Max(0, Math.Min(requested, last));
-            int start = page * PageSize;
-            preview.SetValueWithoutNotify(previewText.Substring(start, Math.Min(PageSize, previewText.Length - start)));
-            pageNumber.text = "Page " + (page + 1) + " / " + (last + 1);
-        }
-
-        private void UpdateApply()
-        {
-            apply.SetEnabled(review != null && (review.Action != LocalAction.Commit || !string.IsNullOrWhiteSpace(message.value))
-                && (review.Extras.Count == 0 || includeExtras.value));
-        }
-
-        private async void ApplyReview()
-        {
-            if (review == null || RepositorySession.Busy || !apply.enabledSelf) return;
-            var approved = review;
-            string commitMessage = message.value;
-            bool confirmed = includeExtras.value;
+            if (approved == null || running || RepositorySession.Busy) return;
             int version = viewVersion;
-            ClearReview("Applying reviewed change…");
+            string commitMessage = message.value;
+            running = true;
             rootVisualElement.SetEnabled(false);
             try
             {
                 string result = approved.Action == LocalAction.Revert ? await RepositorySession.Revert(approved)
-                    : await RepositorySession.RunLocal(git => git.Apply(approved, commitMessage, confirmed, CancellationToken.None));
+                    : approved.Action == LocalAction.Delete ? await RepositorySession.DeleteUntracked(approved)
+                    : await RepositorySession.RunLocal(git => git.Apply(approved, commitMessage, false, CancellationToken.None));
                 if (version != viewVersion) return;
-                feedback.text = result;
-                if (approved.Action == LocalAction.Commit) message.SetValueWithoutNotify("");
+                if (approved.IsCommit) message.SetValueWithoutNotify("");
+                stagedRead?.Cancel();
+                commitReview = null;
+                ClearReview(result);
             }
-            catch (Exception ex) { if (version == viewVersion) feedback.text = ex.Message; }
-            finally { if (version == viewVersion) rootVisualElement.SetEnabled(true); }
+            catch (Exception ex)
+            {
+                if (version == viewVersion)
+                {
+                    stagedState = null;
+                    commitReview = null;
+                    ClearReview(ex.Message);
+                }
+            }
+            finally
+            {
+                if (version == viewVersion)
+                {
+                    running = false;
+                    rootVisualElement.SetEnabled(true);
+                    UpdateSelection();
+                }
+            }
         }
     }
 }

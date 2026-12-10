@@ -13,7 +13,7 @@ namespace UnityGitControl.GitCli
         internal static void Open(LocalReview review, string path, string tool)
         {
             if (!review.Paths.Contains(path, StringComparer.Ordinal)) throw new IOException("Select a file in this review.");
-            string from = review.Action == LocalAction.Commit ? review.Head : review.Before;
+            string from = review.IsCommit ? review.Head : review.Before;
             Compare(review.Root, from == "(initial)" ? null : from, review.After, path, null, false, tool);
         }
 

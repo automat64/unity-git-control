@@ -3,6 +3,7 @@ using System.Collections;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -44,12 +45,240 @@ namespace UnityGitControl.Tests
         private string Git(string args, string input = null) =>
             GitProcess.Run(repo, args, CancellationToken.None, input: input, finishNaturally: true).TrimEnd('\r', '\n');
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern bool CreateHardLinkW(string newPath, string existingPath, IntPtr security);
+
         private void ConfigureCaptureTool()
         {
             Git("config diff.tool ugc-test");
             string capture = "cat \"$LOCAL\" > .git/left && cat \"$REMOTE\" > .git/right && " +
                 "if test \"$REMOTE\" != /dev/null; then printf viewer-edit > \"$REMOTE\"; fi";
             Git("config difftool.ugc-test.cmd " + GitProcess.Arg(capture));
+        }
+
+        [Test]
+        public void PublishingAnIndexWaitsForATransientWindowsReader()
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) Assert.Ignore("Requires Windows file sharing.");
+            string index = Path.Combine(repo, "index-under-test"), candidate = index + ".candidate";
+            File.WriteAllText(index, "original");
+            File.WriteAllText(candidate, "reviewed");
+            Task publish;
+            using var started = new ManualResetEventSlim();
+            using (File.Open(index, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                publish = Task.Run(() =>
+                {
+                    started.Set();
+                    LocalChanges.PublishIndex(candidate, index, CancellationToken.None);
+                });
+                Assert.That(started.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(publish.Wait(150), Is.False);
+                Assert.That(File.ReadAllText(index), Is.EqualTo("original"));
+            }
+            publish.GetAwaiter().GetResult();
+            Assert.That(File.ReadAllText(index), Is.EqualTo("reviewed"));
+            Assert.That(File.Exists(candidate), Is.False);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void UnstageRejectsNewlyPartialFilesEvenIfAnotherFileWasAlreadyPartial(bool alreadyPartial)
+        {
+            string first = Path.Combine(repo, "first");
+            string second = Path.Combine(repo, "second");
+            File.WriteAllText(first, "one");
+            File.WriteAllText(second, "two");
+            Git("add .");
+            if (alreadyPartial) File.WriteAllText(first, "working one");
+            var changes = new LocalChanges(repo);
+            var selection = alreadyPartial ? new[] { "first", "second" } : new[] { "second" };
+            var review = changes.Review(LocalAction.Unstage, selection, CancellationToken.None);
+            Assert.That(review.PartiallyStaged, Is.EqualTo(alreadyPartial));
+            File.WriteAllText(second, "working two");
+            Assert.That(() => changes.Apply(review, "", false, CancellationToken.None), Throws.TypeOf<IOException>().With.Message.Contains("fresh review"));
+            Assert.That(Git("show :second"), Is.EqualTo("two"));
+            Assert.That(File.ReadAllText(second), Is.EqualTo("working two"));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void CommitSelectedUsesIndexedAssetAndMetaAndLeavesOtherEntriesStaged(bool unborn)
+        {
+            if (unborn) Git("switch --orphan empty");
+            string dir = Path.Combine(repo, "Assets");
+            Directory.CreateDirectory(dir);
+            const string asset = "Assets/Model [1].txt";
+            string file = Path.Combine(repo, asset);
+            File.WriteAllText(file, "index version");
+            File.WriteAllText(file + ".meta", "index metadata");
+            File.WriteAllText(Path.Combine(repo, "other.txt"), "keep staged");
+            Git("add .");
+            string index = Git("write-tree");
+            File.WriteAllText(file, "working version");
+            var changes = new LocalChanges(repo);
+            var review = changes.Review(LocalAction.CommitSelected, new[] { asset }, CancellationToken.None);
+            Assert.That(review.Paths, Is.EquivalentTo(new[] { asset, asset + ".meta" }));
+            Assert.That(LocalChanges.FileDiff(review, asset, CancellationToken.None), Does.Contain("+index version").And.Not.Contain("index metadata"));
+            Assert.That(changes.Apply(review, "selected asset", false, CancellationToken.None), Does.StartWith("Committed locally:"));
+            Assert.That(Git("rev-parse HEAD^{tree}"), Is.EqualTo(review.After));
+            Assert.That(Git("write-tree"), Is.EqualTo(index));
+            Assert.That(Git("diff --cached --name-only"), Is.EqualTo("other.txt"));
+            Assert.That(File.ReadAllText(file), Is.EqualTo("working version"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CommitSelectedPreservesStatDataForUnrelatedFilteredFiles(bool splitIndex)
+        {
+            string filtered = Path.Combine(repo, "mesh.bin");
+            string calls = Path.Combine(repo, ".git", "clean-calls");
+            Git("config filter.count.clean " + GitProcess.Arg("echo clean >> .git/clean-calls && cat"));
+            File.WriteAllText(Path.Combine(repo, ".gitattributes"), "*.bin filter=count\n");
+            File.WriteAllText(filtered, "unchanged mesh");
+            File.SetLastWriteTimeUtc(filtered, DateTime.UtcNow.AddMinutes(-5));
+            Git("add .");
+            Git("commit -qm mesh");
+            Assert.That(File.Exists(calls), Is.True, "The fixture must exercise the clean filter.");
+            foreach (string name in new[] { "chosen", "other" }) File.WriteAllText(Path.Combine(repo, name), name);
+            Git("add chosen other");
+            if (splitIndex) Git("update-index --split-index");
+            File.Delete(calls);
+            var changes = new LocalChanges(repo);
+            var review = changes.Review(LocalAction.CommitSelected, new[] { "chosen" }, CancellationToken.None);
+            changes.Apply(review, "selected", false, CancellationToken.None);
+            Assert.That(File.Exists(calls), Is.False, "An unchanged mesh must not pass through its clean filter again.");
+            Assert.That(Git("diff --cached --name-only"), Is.EqualTo("other"));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void CommitStagedGitlinkUsesTheIndexWithoutUpdatingTheSubmodule(bool commitAll)
+        {
+            Directory.CreateDirectory(Path.Combine(repo, "module"));
+            Git("-C module init -q -b main");
+            void NestedCommit() => Git("-C module -c user.name=Fixture -c user.email=test@example.invalid -c commit.gpgSign=false commit -qm nested --allow-empty");
+            NestedCommit();
+            File.WriteAllText(Path.Combine(repo, ".gitmodules"), "[submodule \"module\"]\n\tpath = module\n\turl = ./peer\n");
+            Git("add .gitmodules module");
+            Git("commit -qm submodule");
+            NestedCommit();
+            string stagedTip = Git("-C module rev-parse HEAD");
+            File.WriteAllText(Path.Combine(repo, "other"), "keep staged");
+            Git("add module other");
+            NestedCommit();
+            string workingTip = Git("-C module rev-parse HEAD");
+            var changes = new LocalChanges(repo);
+            var keys = commitAll ? new[] { "module", "other" } : new[] { "module" };
+            var review = changes.Review(LocalAction.CommitSelected, keys, CancellationToken.None);
+            Assert.That(LocalChanges.FileDiff(review, "module", CancellationToken.None), Does.Contain(stagedTip));
+            changes.Apply(review, "gitlink", false, CancellationToken.None);
+            Assert.That(Git("rev-parse HEAD:module"), Is.EqualTo(stagedTip));
+            Assert.That(Git("-C module rev-parse HEAD"), Is.EqualTo(workingTip));
+            Assert.That(Git("diff --cached --name-only"), Is.EqualTo(commitAll ? "" : "other"));
+        }
+
+        [Test]
+        public void CommitSelectedIncludesStagedRenameAndDeletion()
+        {
+            foreach (string name in new[] { "old", "removed", "another" }) File.WriteAllText(Path.Combine(repo, name), name);
+            Git("add .");
+            Git("commit -qm base");
+            Git("mv old renamed");
+            Git("rm removed");
+            File.WriteAllText(Path.Combine(repo, "another"), "pending");
+            Git("add another");
+            var changes = new LocalChanges(repo);
+            var review = changes.Review(LocalAction.CommitSelected, new[] { "renamed", "removed" }, CancellationToken.None);
+            Assert.That(review.Paths, Is.EquivalentTo(new[] { "renamed", "old", "removed" }));
+            changes.Apply(review, "move and delete", false, CancellationToken.None);
+            Assert.That(Git("diff --cached --name-only"), Is.EqualTo("another"));
+            Assert.That(Git("show HEAD:renamed"), Is.EqualTo("old"));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void CommitSelectedRejectsNewIndexContentBeforeAndDuringCommit(bool duringHook)
+        {
+            foreach (string name in new[] { "chosen", "other" }) File.WriteAllText(Path.Combine(repo, name), name);
+            Git("add .");
+            var changes = new LocalChanges(repo);
+            string head = Git("rev-parse HEAD");
+            string[] keys = { "chosen" };
+            var review = changes.Review(LocalAction.CommitSelected, keys, CancellationToken.None);
+            File.WriteAllText(Path.Combine(repo, "new"), "external stage");
+            if (duringHook)
+            {
+                string hooks = Path.Combine(repo, ".git/fixture-hooks");
+                Directory.CreateDirectory(hooks);
+                File.WriteAllText(Path.Combine(hooks, "pre-commit"), "#!/bin/sh\nunset GIT_INDEX_FILE\ngit add new\n", new UTF8Encoding(false));
+            }
+            else Git("add new");
+            Assert.That(() => changes.Apply(review, "stale", false, CancellationToken.None), Throws.TypeOf<IOException>().With.Message.Contains("fresh review"));
+            Assert.That(Git("rev-parse HEAD"), Is.EqualTo(head));
+            Assert.That(Git("show :new"), Is.EqualTo("external stage"));
+        }
+
+        [TestCase("delete")]
+        [TestCase("readonly")]
+        [TestCase("edited")]
+        [TestCase("staged")]
+        [TestCase("missing")]
+        [TestCase("locked")]
+        public void PermanentDeletionChecksBothUntrackedMembersAtWriteTime(string scenario)
+        {
+            Directory.CreateDirectory(Path.Combine(repo, "Assets"));
+            const string asset = "Assets/New [1].cs";
+            string file = Path.Combine(repo, asset);
+            File.WriteAllText(file, "script");
+            File.WriteAllText(file + ".meta", "guid: original");
+            var changes = new LocalChanges(repo);
+            var review = changes.Review(LocalAction.Delete, new[] { asset }, CancellationToken.None);
+            Assert.That(review.Paths, Is.EquivalentTo(new[] { asset, asset + ".meta" }));
+            Assert.That(File.Exists(file), Is.True, "Opening or cancelling the confirmation must preserve both files.");
+            string hardLink = Path.Combine(repo, ".git", "retained-script-link");
+            if (scenario == "readonly")
+            {
+                if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                    Assert.That(CreateHardLinkW(hardLink, file, IntPtr.Zero), Is.True);
+                foreach (string path in new[] { file, file + ".meta" })
+                    File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly);
+            }
+            if (scenario == "delete" || scenario == "readonly")
+            {
+                changes.Delete(review, () => { });
+                Assert.That(File.Exists(file) || File.Exists(file + ".meta"), Is.False);
+                Assert.That(Directory.GetDirectories(Path.Combine(repo, ".git"), "*.ugc-delete-*"), Is.Empty);
+                if (scenario == "readonly" && Environment.OSVersion.Platform == PlatformID.Win32NT)
+                {
+                    Assert.That(File.ReadAllText(hardLink), Is.EqualTo("script"));
+                    Assert.That(File.GetAttributes(hardLink).HasFlag(FileAttributes.ReadOnly), Is.True);
+                }
+                Assert.That(Git("status --porcelain"), Is.Empty);
+                return;
+            }
+            if (scenario == "staged") Git("add Assets");
+            if (scenario == "missing") File.Delete(file + ".meta");
+            using (scenario == "locked" ? File.Open(file + ".meta", FileMode.Open, FileAccess.Read, FileShare.Read) : null)
+                Assert.Throws<IOException>(() => changes.Delete(review, () => { if (scenario == "edited") File.WriteAllText(file, "later edit"); }));
+            Assert.That(File.ReadAllText(file), Is.EqualTo(scenario == "edited" ? "later edit" : "script"));
+            if (scenario != "missing") Assert.That(File.ReadAllText(file + ".meta"), Is.EqualTo("guid: original"));
+            if (scenario == "staged") Assert.That(Git("ls-files -z").Split('\0').Length, Is.EqualTo(3));
+            Assert.That(File.Exists(Path.Combine(repo, ".git/index.lock")), Is.False);
+        }
+
+        [Test]
+        public void DeleteRefusesUntrackedFileWithCleanTrackedMetadataAndFolderMetadata()
+        {
+            Directory.CreateDirectory(Path.Combine(repo, "Assets/Folder"));
+            File.WriteAllText(Path.Combine(repo, "Assets/Folder.meta"), "folder guid");
+            File.WriteAllText(Path.Combine(repo, "Assets/New.cs.meta"), "tracked guid");
+            Git("add Assets/New.cs.meta");
+            Git("commit -qm metadata");
+            File.WriteAllText(Path.Combine(repo, "Assets/New.cs"), "new file");
+            var changes = new LocalChanges(repo);
+            foreach (string name in new[] { "Folder", "New.cs" })
+                Assert.Throws<IOException>(() => changes.Review(LocalAction.Delete, new[] { "Assets/" + name }, CancellationToken.None));
         }
 
         [Test]

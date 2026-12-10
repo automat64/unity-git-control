@@ -29,6 +29,7 @@ namespace UnityGitControl.Core
     {
         public readonly string Path;
         public readonly IReadOnlyList<ChangedPath> Members;
+        public bool IsUntracked => Members.All(p => p.Untracked && !p.Path.EndsWith("/", StringComparison.Ordinal));
         public bool CanRevert => Members.Any(p => p.CanRevert) &&
             Members.All(p => p.CanRevert || (p.Staged && !p.Unstaged && p.XY[0] != 'D'));
 
