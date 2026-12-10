@@ -96,6 +96,8 @@
     padding: 1px 3px;
 }
 .ugc-actions > Button { margin: 1px 2px; }
+#pending-file-actions { padding: 0; margin-bottom: 4px; }
+#pending-file-actions > Button { flex-grow: 1; min-height: 24px; }
 .ugc-search { flex-grow: 1; min-width: 80px; max-width: 320px; margin-left: auto; }
 .ugc-toolbar EnumField { min-width: 80px; }
 .ugc-columns, .ugc-table-row {

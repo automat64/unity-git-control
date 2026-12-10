@@ -105,7 +105,6 @@ namespace UnityGitControl.Editor
                 Render();
             });
             toolbar.Add(filterField);
-            localActions = WorkspaceUI.Box(toolbar, "ugc-actions");
             files.Add(toolbar);
             pathSearch = WorkspaceUI.Search(toolbar, "change-search", "Filter paths");
             pathSearch.RegisterValueChangedCallback(_ =>
@@ -211,7 +210,6 @@ namespace UnityGitControl.Editor
             var state = RepositorySession.State;
             if (review != null && displayedState != state) ClearReview("Repository changed. Start a fresh review.");
             displayedState = state;
-            localActions.SetEnabled(state != null);
             var selected = list.selectedItems.OfType<ChangeGroup>().Select(g => g.Path).ToHashSet();
             context.text = state == null ? "Repository" : BranchLabel(state);
             rootName.text = state == null ? "" : Path.GetFileName(state.Root);

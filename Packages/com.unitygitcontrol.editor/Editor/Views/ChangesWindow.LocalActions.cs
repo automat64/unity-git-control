@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using UnityEditor.UIElements;
 using UnityEngine.UIElements;
 using UnityGitControl.Core;
 
@@ -19,7 +18,7 @@ namespace UnityGitControl.Editor
         private bool rebuilding, running, stagedAll, identityReady;
         private int viewVersion, page;
         private string previewText;
-        private VisualElement localActions, commitBox, confirmation, diffBox, pages, external;
+        private VisualElement commitBox, confirmation, diffBox, pages, external;
         private TextField message, preview;
         private Label feedback, stagedNotice, confirmationPaths, diffTitle, pageNumber;
         private Button stage, unstage, revert, commit, apply;
@@ -27,18 +26,20 @@ namespace UnityGitControl.Editor
 
         private void CreateLocalActions(VisualElement parent)
         {
-            Button ActionButton(LocalAction action)
-            {
-                var button = new ToolbarButton(() => BeginReview(action)) { name = "review-" + action,
-                    text = action == LocalAction.Revert ? "Revert…" : action.ToString() };
-                localActions.Add(button);
-                return button;
-            }
-            stage = ActionButton(LocalAction.Stage);
-            unstage = ActionButton(LocalAction.Unstage);
-            revert = ActionButton(LocalAction.Revert);
             commitBox = new VisualElement();
             parent.Add(commitBox);
+            var actions = WorkspaceUI.Box(commitBox, "ugc-actions");
+            actions.name = "pending-file-actions";
+            Button ActionButton(LocalAction action, string tooltip)
+            {
+                var button = new Button(() => BeginReview(action)) { name = "review-" + action, tooltip = tooltip,
+                    text = action == LocalAction.Revert ? "Revert…" : action.ToString() };
+                actions.Add(button);
+                return button;
+            }
+            stage = ActionButton(LocalAction.Stage, "Stage working changes in the checked groups");
+            unstage = ActionButton(LocalAction.Unstage, "Unstage changes in the checked groups");
+            revert = ActionButton(LocalAction.Revert, "Review unstaged edits and deletions to revert in the checked groups");
             WorkspaceUI.Cell(commitBox, "ugc-section", "Commit message");
             message = new TextField { multiline = true, name = "commit-message" };
             commitBox.Add(message);
@@ -98,7 +99,7 @@ namespace UnityGitControl.Editor
             bool commitAll = selected.Count == 0;
             var scope = commitAll ? all : selected.Where(g => g.Members.Any(m => m.Staged)).ToArray();
             message.SetEnabled(all.Length > 0);
-            message.textEdition.placeholder = all.Length == 0 ? "Stage changes to write a commit message" : "Write a commit message…";
+            message.textEdition.placeholder = all.Length == 0 ? "Check files and click Stage to write a commit message" : "Write a commit message…";
             commit.text = commitAll ? "Commit all staged (" + all.Length + ")" : "Commit selected (" + scope.Length + ")";
             var keys = scope.Select(g => g.Path).OrderBy(p => p, StringComparer.Ordinal).ToArray();
             if (displayedState != stagedState || commitAll != stagedAll || !stagedKeys.SequenceEqual(keys))

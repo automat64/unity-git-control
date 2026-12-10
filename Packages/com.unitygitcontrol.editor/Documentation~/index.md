@@ -12,7 +12,7 @@ For large binary assets, set up LFS in the repository before adding the files. F
 
 ## Review and share an edit
 
-In **Pending Changes**, check asset groups and choose **Stage** or **Unstage** above the list. An asset and its changed `.meta` share a row. If a file has both staged and unstaged edits, review the paths before changing its staged version. Unstage keeps the working files on disk.
+In **Pending Changes**, check the asset groups in the list, then click **Stage** or **Unstage** above the commit message. An asset and its changed `.meta` share a row. If a file has both staged and unstaged edits, review the paths before changing its staged version. Unstage keeps the working files on disk.
 
 Select a staged row to see its diff against HEAD. Use the file picker to inspect the asset or its metadata. When you select several groups, choose a file to preview. Text previews display up to 64,000 characters.
 
@@ -20,7 +20,7 @@ Staging a file enables the commit message. **Commit selected (N)** commits the s
 
 Project badges use `*` for working changes, `S` for staged changes, `S*` for both and `!` for a conflict. Open the Changes window to keep the cache active, or choose **Unity Git Control** in the project's version control settings to keep badges active with the window closed.
 
-To recover a deleted tracked asset, right-click its row in **Pending Changes** and choose **Revert…**. Check the asset and its `.meta` in the preview, then choose **Revert reviewed paths**. Unity reimports the restored asset with the GUID from its metadata. You can also check multiple groups and use **Revert…** above the list. Revert discards unstaged edits to the listed files and restores the versions currently staged in Git. For a staged deletion, **Unstage** the group first. For a moved asset, resolve the move if Unity reports that another path uses the GUID.
+To recover a deleted tracked asset, right-click its row in **Pending Changes** and choose **Revert…**. Check the asset and its `.meta` in the preview, then choose **Revert reviewed paths**. Unity reimports the restored asset with the GUID from its metadata. You can also check multiple groups and use **Revert…** beside **Unstage**. Revert discards unstaged edits to the listed files and restores the versions currently staged in Git. For a staged deletion, **Unstage** the group first. For a moved asset, resolve the move if Unity reports that another path uses the GUID.
 
 To discard a new untracked file, right-click its row and choose **Delete permanently…**. Check the listed paths, then choose **Delete permanently** or **Cancel**. For a new Unity script, this removes the script and its untracked `.meta` together. Git has no staged copy to restore. Unity checks for unsaved scenes and assets before refreshing the project. Deleting a script can also trigger recompilation.
 
