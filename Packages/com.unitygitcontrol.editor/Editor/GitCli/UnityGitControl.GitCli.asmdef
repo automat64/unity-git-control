@@ -1,0 +1,10 @@
+{
+  "name": "UnityGitControl.GitCli",
+  "references": [
+    "UnityGitControl.Core"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "noEngineReferences": true
+}

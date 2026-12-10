@@ -1,0 +1,6 @@
+{
+  "name": "UnityGitControl.Editor",
+  "references": ["UnityGitControl.Core", "UnityGitControl.GitCli"],
+  "rootNamespace": "UnityGitControl.Editor",
+  "includePlatforms": ["Editor"]
+}

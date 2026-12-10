@@ -1,0 +1,8 @@
+{
+  "name": "UnityGitControl.Core",
+  "references": [],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "noEngineReferences": true
+}
