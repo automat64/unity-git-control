@@ -14,11 +14,23 @@ namespace UnityGitControl.GitCli
     public sealed class LfsLocks
     {
         private readonly string project;
+        private readonly Action<string, string> checkRelease;
         public LfsLocks(string project) { this.project = project; }
+        internal LfsLocks(string project, Action<string, string> checkRelease) : this(project) => this.checkRelease = checkRelease;
 
         private static string Git(string root, string args) => GitProcess.Run(root, args, CancellationToken.None);
 
         public string[] Remotes() => Git(project, "remote").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+
+        internal (string[] names, string selected) RemoteChoices(string previous)
+        {
+            string[] names = Remotes();
+            // Only choose a default for the first load. Never redirect a stale selection to another server.
+            if (previous != null) return (names, names.Contains(previous, StringComparer.Ordinal) ? previous : "");
+            string upstream = Git(project, "for-each-ref --format=%(if)%(HEAD)%(then)%(upstream:remotename)%(end) -- refs/heads")
+                .Trim('\r', '\n');
+            return (names, names.Contains(upstream, StringComparer.Ordinal) ? upstream : names.Length == 1 ? names[0] : "");
+        }
 
         [DataContract] private sealed class Owner { [DataMember(Name = "name")] public string Name { get; set; } }
         [DataContract] private sealed class Entry
@@ -157,8 +169,13 @@ namespace UnityGitControl.GitCli
             {
                 if (current == null || !current.Mine || previous?.Mine != true || current.Id != previous.Id)
                     throw new IOException("Only the same verified lock owned by you can be released.");
-                if (GitProcess.Run(now.Root, "status --porcelain=v1 -z -- " + arg,
-                    CancellationToken.None, gitOptions: GitProcess.LiteralPathspecs).Length != 0)
+                // Waiting for the Editor can take time. Recheck disk and endpoint state afterwards.
+                checkRelease?.Invoke(Git(project, "rev-parse --show-prefix").TrimEnd('\r', '\n'), path);
+                string Inspect(string args) => GitProcess.Run(now.Root, args + " -- " + arg,
+                    CancellationToken.None, gitOptions: GitProcess.LiteralPathspecs);
+                if (Inspect("ls-files -v -z").Split('\0').Any(e => e.Length != 0 && (e[0] == 'S' || char.IsLower(e[0]))))
+                    throw new IOException("Git hides changes to this file. Review skip-worktree or assume-unchanged with Git before releasing its lock.");
+                if (Inspect("status --porcelain=v1 -z").Length != 0)
                     throw new IOException("Commit or set aside changes to this file before releasing its lock.");
                 command = "lfs unlock " + remoteArg + " " + GitProcess.Arg("--id=" + current.Id);
             }

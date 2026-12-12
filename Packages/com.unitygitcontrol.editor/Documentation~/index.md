@@ -73,6 +73,10 @@ The viewer receives the Git revisions captured for that comparison. You can cont
 2. Acquire the lock before editing. This sends a request to the selected remote's LFS service. Another user can refresh locks from their own clone to see the owner. The badges are `L` for your lock and `L*` for another owner's lock.
 3. Commit and share the change, then refresh and release your own lock when the path is clean. If verification fails or expires, refresh to check ownership before acting. Host support, permissions and credentials determine the result.
 
+**Refresh locks** reloads the remote list. The initial selection follows Git’s configured upstream remote when available. If your chosen remote disappears, select its replacement and refresh to verify ownership again.
+
+Before release, save and commit edits to the locked scene, asset or importer. If Git hides the file with `skip-worktree` or `assume-unchanged`, review the flag and local contents with Git. Unrelated unsaved Unity edits can stay open.
+
 Use a remote with a single push URL for **File Locks**. If the branch, commit or LFS server changes during verification, refresh ownership on the intended remote before trying again.
 
 ## Resolve a conflict

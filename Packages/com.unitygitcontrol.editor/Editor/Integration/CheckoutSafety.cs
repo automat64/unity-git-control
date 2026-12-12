@@ -45,7 +45,35 @@ namespace UnityGitControl.Editor
         internal static void CheckEnvironment()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
-                throw new InvalidOperationException("Checkout requires Edit Mode with compilation and asset import finished.");
+                throw new InvalidOperationException("This operation requires Edit Mode with compilation and asset import finished.");
+        }
+
+        internal static void CheckLockRelease(string prefix, string path)
+        {
+            CheckEnvironment();
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { path };
+            void Check(string edited)
+            {
+                if (!string.IsNullOrEmpty(edited) && TouchesAsset(paths, prefix, edited))
+                    throw new InvalidOperationException("Save or discard unsaved Unity edits to " + edited + " before releasing its lock.");
+            }
+
+            var prefab = PrefabStageUtility.GetCurrentPrefabStage();
+            if (prefab != null && prefab.scene.isDirty) Check(prefab.assetPath);
+            for (int i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var scene = SceneManager.GetSceneAt(i);
+                if (scene.isDirty) Check(scene.path);
+            }
+            foreach (var asset in Resources.FindObjectsOfTypeAll<UnityEngine.Object>())
+            {
+                if (asset is AssetImporter importer)
+                {
+                    if (EditorUtility.IsDirty(importer)) Check(importer.assetPath);
+                }
+                else if (EditorUtility.IsPersistent(asset) && EditorUtility.IsDirty(asset))
+                    Check(AssetDatabase.GetAssetPath(asset));
+            }
         }
 
         internal static void CheckEditor(string prefix, string[] incoming, bool restoringMissingAssets = false)
