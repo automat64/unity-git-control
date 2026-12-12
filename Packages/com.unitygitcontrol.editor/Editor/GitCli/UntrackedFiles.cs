@@ -28,7 +28,7 @@ namespace UnityGitControl.GitCli
                         throw new IOException("The asset and its metadata must both be untracked to delete this group.");
                 }
                 string tracked = GitProcess.Run(state.Root, "ls-files -z -- " + GitProcess.Arg(group.Path) + " " +
-                    GitProcess.Arg(group.Path + ".meta"), token);
+                    GitProcess.Arg(group.Path + ".meta"), token, gitOptions: GitProcess.LiteralPathspecs);
                 if (tracked.Length != 0) throw new IOException("This group contains tracked files.");
             }
             string[] hashes = paths.Select(p => WorktreeFile.Hash(WorktreeFile.Resolve(state.Root, p))).ToArray();

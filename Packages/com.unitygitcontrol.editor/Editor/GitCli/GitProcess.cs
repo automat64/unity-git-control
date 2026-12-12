@@ -12,6 +12,9 @@ namespace UnityGitControl.GitCli
     internal static class GitProcess
     {
         internal const int PreviewLimit = 64000;
+        // Git exports this option as GIT_LITERAL_PATHSPECS=1. Scope it to package
+        // pathspecs so hooks can use their own patterns in nested Git commands.
+        internal const string LiteralPathspecs = "--literal-pathspecs ";
         private const string ChangedMarker = "UGC_REVIEW_CHANGED";
         private static readonly HashSet<string> supportedExecutables = new HashSet<string>(StringComparer.Ordinal);
 
@@ -159,7 +162,7 @@ namespace UnityGitControl.GitCli
         internal static ProcessStartInfo StartInfo(string directory, string executable, string arguments,
             IDictionary<string, string> environment = null, bool rawArguments = false)
         {
-            var info = new ProcessStartInfo(executable, rawArguments ? arguments : "--no-optional-locks --literal-pathspecs -c core.fsmonitor=false " + arguments)
+            var info = new ProcessStartInfo(executable, rawArguments ? arguments : "--no-optional-locks -c core.fsmonitor=false " + arguments)
             {
                 WorkingDirectory = directory,
                 UseShellExecute = false,

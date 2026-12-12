@@ -45,7 +45,9 @@ namespace UnityGitControl.GitCli
             if (since.HasValue) filters += " --since-as-filter=" + since.Value.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
             string args = "log" + filters + " --no-show-signature --no-notes --date-order -z --format=%H%x00%aI%x00%an%x00%s --max-count=" +
                 (PageSize + 1) + " --skip=" + offset + (path == null ? " " : " --follow ") + ObjectId(tip) + " --";
-            var fields = Git(root, args + (path == null ? "" : " " + Arg(path))).Split('\0');
+            string output = path == null ? Git(root, args)
+                : Run(root, args + " " + Arg(path), CancellationToken.None, gitOptions: LiteralPathspecs);
+            var fields = output.Split('\0');
             var rows = new List<HistoryCommit>();
             for (int i = 0; i + 3 < fields.Length; i += 4)
                 rows.Add(new HistoryCommit(ObjectId(fields[i]), fields[i + 1], fields[i + 2], fields[i + 3]));
@@ -99,7 +101,7 @@ namespace UnityGitControl.GitCli
             string names = " -- " + Arg(path.Path) + (path.Previous == null ? "" : " " + Arg(path.Previous));
             string attributes = path.Status == "D" ? parent : commit;
             string args = DiffTree(parent, commit);
-            string options = "--attr-source=" + attributes + " ";
+            string options = LiteralPathspecs + "--attr-source=" + attributes + " ";
             if (Run(root, args + " --numstat -z" + names, CancellationToken.None, gitOptions: options).StartsWith("-\t-\t", StringComparison.Ordinal))
                 return "Binary file · no text diff.\n" + path;
             return Run(root, args + " --patch" + names, CancellationToken.None, gitOptions: options, preview: true);

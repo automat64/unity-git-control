@@ -45,6 +45,70 @@ namespace UnityGitControl.Tests
         private string Git(string args, string input = null) =>
             GitProcess.Run(repo, args, CancellationToken.None, input: input, finishNaturally: true).TrimEnd('\r', '\n');
 
+        private string InstallWildcardHook(string name, string query, bool rejectMatches)
+        {
+            string hooks = Directory.CreateDirectory(Path.Combine(repo, ".git/fixture-hooks")).FullName;
+            string script = "#!/bin/sh\nset -eu\n" + query + " -- '*.cs' > .git/hook-paths\n";
+            if (rejectMatches) script += "test ! -s .git/hook-paths\n";
+            File.WriteAllText(Path.Combine(hooks, name), script, new UTF8Encoding(false));
+            return Path.Combine(repo, ".git/hook-paths");
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void PreCommitHookCanRejectWildcardMatchesInTheReviewedIndex(bool selectedOnly)
+        {
+            const string chosen = "File[1].cs", sibling = "File1.cs";
+            File.WriteAllText(Path.Combine(repo, chosen), "chosen");
+            File.WriteAllText(Path.Combine(repo, sibling), "sibling");
+            Git("add .");
+            string head = Git("rev-parse HEAD");
+            string index = Git("write-tree");
+            string captured = InstallWildcardHook("pre-commit", "git diff --cached --name-only", rejectMatches: true);
+            var changes = new LocalChanges(repo);
+            var paths = selectedOnly ? new[] { chosen } : new[] { chosen, sibling };
+            var review = changes.Review(LocalAction.CommitSelected, paths, CancellationToken.None);
+            Assert.That(LocalChanges.FileDiff(review, chosen, CancellationToken.None), Does.Contain("+chosen").And.Not.Contain("+sibling"));
+
+            Assert.Throws<IOException>(() => changes.Apply(review, "must be rejected", false, CancellationToken.None));
+            Assert.That(File.ReadAllLines(captured), Is.EquivalentTo(paths));
+            Assert.That(Git("rev-parse HEAD"), Is.EqualTo(head));
+            Assert.That(Git("write-tree"), Is.EqualTo(index));
+        }
+
+        [Test]
+        public void PostIndexHookCanUseWildcardsWhileStagingLiteralPaths()
+        {
+            const string chosen = "File[1].cs", sibling = "File1.cs";
+            File.WriteAllText(Path.Combine(repo, chosen), "chosen");
+            File.WriteAllText(Path.Combine(repo, sibling), "sibling");
+            string captured = InstallWildcardHook("post-index-change", "git diff --cached --name-only", rejectMatches: false);
+            var changes = new LocalChanges(repo);
+            var review = changes.Review(LocalAction.Stage, new[] { chosen }, CancellationToken.None);
+            changes.Apply(review, "", false, CancellationToken.None);
+
+            Assert.That(Git("diff --cached --name-only"), Is.EqualTo(chosen));
+            Assert.That(File.ReadAllLines(captured), Is.EqualTo(new[] { chosen }));
+        }
+
+        [Test]
+        public void PrePushHookCanRejectWildcardMatchesBeforeUpdatingTheRemote()
+        {
+            string original = Git("rev-parse HEAD");
+            Git("clone -q --bare --no-hardlinks . .git/peer.git");
+            Git("remote add origin .git/peer.git");
+            File.WriteAllText(Path.Combine(repo, "chosen.cs"), "chosen");
+            Git("add chosen.cs");
+            Git("commit -qm chosen");
+            string captured = InstallWildcardHook("pre-push", "git ls-files", rejectMatches: true);
+            var sync = new RemoteSync(repo);
+            var target = sync.Inspect("origin", "main");
+
+            Assert.Throws<IOException>(() => sync.Push(target));
+            Assert.That(File.ReadAllLines(captured), Is.EqualTo(new[] { "chosen.cs" }));
+            Assert.That(Git("--git-dir=.git/peer.git rev-parse refs/heads/main"), Is.EqualTo(original));
+        }
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern bool CreateHardLinkW(string newPath, string existingPath, IntPtr security);
 

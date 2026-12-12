@@ -82,6 +82,11 @@ namespace UnityGitControl.GitCli
                 if (path.OriginalPath != null && (action == LocalAction.Stage ? path.XY[1] == 'R' : path.XY[0] == 'R'))
                     affected.Add(path.OriginalPath);
             }
+            void UpdatePaths(string command) =>
+                GitProcess.Run(state.Root, command + " --pathspec-from-file=- --pathspec-file-nul", token,
+                    input: string.Join("\0", affected) + "\0", environment: env,
+                    gitOptions: GitProcess.LiteralPathspecs + isolated, finishNaturally: true);
+
             string headTree = state.Head == "(initial)"
                 ? GitProcess.Run(project, "hash-object -w -t tree --stdin", token, input: "", finishNaturally: true).Trim() : state.Head;
             if (action == LocalAction.CommitSelected)
@@ -89,8 +94,7 @@ namespace UnityGitControl.GitCli
                 if (affected.Count == 0) throw new IOException("Select a staged change to commit.");
                 baseTree = headTree;
                 Git("read-tree " + headTree, token, env: env, options: isolated);
-                GitProcess.Run(state.Root, "restore --staged --source=" + before + " --pathspec-from-file=- --pathspec-file-nul",
-                    token, input: string.Join("\0", affected) + "\0", environment: env, gitOptions: isolated, finishNaturally: true);
+                UpdatePaths("restore --staged --source=" + before);
             }
             else if (action == LocalAction.Commit)
                 baseTree = headTree;
@@ -98,8 +102,7 @@ namespace UnityGitControl.GitCli
             {
                 if (affected.Count == 0) throw new IOException("Select changes that can be " + (action == LocalAction.Stage ? "staged." : "unstaged."));
                 string command = revert ? "add -u" : action == LocalAction.Stage ? "add -A" : "restore --staged --source=" + headTree;
-                GitProcess.Run(state.Root, command + " --pathspec-from-file=- --pathspec-file-nul", token,
-                    input: string.Join("\0", affected) + "\0", environment: env, gitOptions: isolated, finishNaturally: true);
+                UpdatePaths(command);
             }
             string after = Git("write-tree", token, env: env, options: isolated).Trim();
             // Revert compares the selected working copies to the versions in the real index.
@@ -155,9 +158,9 @@ namespace UnityGitControl.GitCli
             if (from == "(initial)") from = GitProcess.Run(review.Root, "hash-object -t tree --stdin", token, input: "").Trim();
             string endpoints = from + " " + review.After + " -- " + GitProcess.Arg(path);
             const string diff = "diff --no-color --no-ext-diff --no-textconv --no-renames --ignore-submodules=none ";
-            if (GitProcess.Run(review.Root, diff + "--name-only -z " + endpoints, token) != path + "\0")
+            if (GitProcess.Run(review.Root, diff + "--name-only -z " + endpoints, token, gitOptions: GitProcess.LiteralPathspecs) != path + "\0")
                 throw new IOException("This path also matches a directory in the other revision. Choose an individual changed file.");
-            return GitProcess.Run(review.Root, diff + endpoints, token, preview: true);
+            return GitProcess.Run(review.Root, diff + endpoints, token, gitOptions: GitProcess.LiteralPathspecs, preview: true);
         }
 
         public string Apply(LocalReview review, string message, bool includeExtras, CancellationToken token)

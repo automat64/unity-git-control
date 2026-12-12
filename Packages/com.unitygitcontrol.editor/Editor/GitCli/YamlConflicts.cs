@@ -18,7 +18,8 @@ namespace UnityGitControl.GitCli
         public YamlConflicts(string project, string tool) { this.project = project; this.tool = tool; }
 
         private static string Git(string root, string args) => GitProcess.Run(root, args, CancellationToken.None);
-        private static string Stages(string root, string path) => Git(root, "ls-files --unmerged -z -- " + GitProcess.Arg(path));
+        private static string Stages(string root, string path) => GitProcess.Run(root, "ls-files --unmerged -z -- " + GitProcess.Arg(path),
+            CancellationToken.None, gitOptions: GitProcess.LiteralPathspecs);
         private RepositoryState State() => new GitStatusReader(project).Read(CancellationToken.None);
 
         private static bool IsYaml(string text)
@@ -106,6 +107,10 @@ namespace UnityGitControl.GitCli
             if (state.Root != review.Root || state.ProjectPrefix != review.Prefix || state.Branch != review.Branch ||
                 state.Head != review.Head || state.Operation != review.Operation) throw Stale();
             string root = state.Root, arg = GitProcess.Arg(review.Path);
+            string StagedEntry(IDictionary<string, string> environment = null) =>
+                GitProcess.Run(root, "ls-files --stage -z -- " + arg, CancellationToken.None,
+                    environment: environment, gitOptions: GitProcess.LiteralPathspecs);
+
             string index = Git(root, "rev-parse --path-format=absolute --git-path index").TrimEnd('\r', '\n');
             string scratch = index + ".ugc-" + Guid.NewGuid().ToString("N");
             string candidate = scratch + ".yaml", backup = scratch + ".original";
@@ -124,9 +129,8 @@ namespace UnityGitControl.GitCli
                 string options = "-c " + GitProcess.Arg("core.hooksPath=" + scratch + ".no-hooks") + " ";
                 GitProcess.Run(root, "update-index --add --cacheinfo " + GitProcess.Arg(mode + "," + oid + "," + review.Path),
                     CancellationToken.None, environment: env, gitOptions: options, finishNaturally: true);
-                string stagedEntry = GitProcess.Run(root, "ls-files --stage -z -- " + arg, CancellationToken.None, environment: env);
                 expectedEntry = mode + " " + oid + " 0\t" + review.Path + "\0";
-                if (stagedEntry != expectedEntry) throw Stale();
+                if (StagedEntry(env) != expectedEntry) throw Stale();
                 candidateHash = Hash(candidate);
                 beforeWrite();
                 var last = State();
@@ -151,7 +155,7 @@ namespace UnityGitControl.GitCli
             {
                 string hooks = Git(root, "rev-parse --path-format=absolute --git-path hooks").TrimEnd('\r', '\n');
                 if (File.Exists(Path.Combine(hooks, "post-index-change"))) GitProcess.Run(root, "hook run post-index-change -- 0 0", CancellationToken.None, finishNaturally: true);
-                if (Git(root, "ls-files --stage -z -- " + arg) != expectedEntry || Hash(file) != candidateHash)
+                if (StagedEntry() != expectedEntry || Hash(file) != candidateHash)
                     throw Stale();
             }
             catch (IOException ex)
