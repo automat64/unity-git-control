@@ -112,7 +112,8 @@ namespace UnityGitControl.GitCli
             string attrs = Git(snapshot.Root, "check-attr -z filter lockable -- " + arg);
             if (attrs != path + "\0filter\0lfs\0" + path + "\0lockable\0set\0")
                 return "This path needs filter=lfs and lockable in Git attributes.";
-            string tracked = Git(snapshot.Root, "ls-files --stage -z -- " + arg);
+            string tracked = GitProcess.Run(snapshot.Root, "ls-files --stage -z -- " + arg,
+                CancellationToken.None, gitOptions: GitProcess.LiteralPathspecs);
             if ((!tracked.StartsWith("100644 ", StringComparison.Ordinal) && !tracked.StartsWith("100755 ", StringComparison.Ordinal))
                 || !tracked.EndsWith(" 0\t" + path + "\0", StringComparison.Ordinal) || tracked.Count(c => c == '\0') != 1)
                 return "Choose a tracked, regular LFS file without unresolved stages.";
@@ -140,7 +141,8 @@ namespace UnityGitControl.GitCli
             {
                 if (current == null || !current.Mine || previous?.Mine != true || current.Id != previous.Id)
                     throw new IOException("Only the same verified lock owned by you can be released.");
-                if (Git(now.Root, "status --porcelain=v1 -z -- " + arg).Length != 0)
+                if (GitProcess.Run(now.Root, "status --porcelain=v1 -z -- " + arg,
+                    CancellationToken.None, gitOptions: GitProcess.LiteralPathspecs).Length != 0)
                     throw new IOException("Commit or set aside changes to this file before releasing its lock.");
                 LockCommand(now.Root, now.Branch, now.Remote, "lfs unlock " + remoteArg + " " + GitProcess.Arg("--id=" + current.Id));
             }

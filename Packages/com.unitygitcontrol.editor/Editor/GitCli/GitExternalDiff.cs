@@ -31,8 +31,8 @@ namespace UnityGitControl.GitCli
 
             string comparison = (previous == null ? "--no-renames" : "--find-renames") + " --no-textconv --ignore-submodules=all " +
                 from + " " + to + " -- " + Arg(path) + (previous == null ? "" : " " + Arg(previous));
-            string attributes = "--attr-source=" + (deleted ? from : to) + " ";
-            string stats = Run(root, "diff --no-ext-diff --numstat -z " + comparison, token, gitOptions: attributes);
+            string options = LiteralPathspecs + "--attr-source=" + (deleted ? from : to) + " ";
+            string stats = Run(root, "diff --no-ext-diff --numstat -z " + comparison, token, gitOptions: options);
             if (stats.Length == 0) throw new IOException("There is no file diff for this selection.");
             // A literal path can still match a directory's children in the other revision.
             string[] fields = stats.Split(new[] { '\t' }, 3);
@@ -54,7 +54,7 @@ namespace UnityGitControl.GitCli
             try
             {
                 Run(root, "difftool --no-prompt --trust-exit-code " + Arg("--tool=" + tool) + " " + comparison,
-                    token, environment: environment, gitOptions: attributes, finishNaturally: true);
+                    token, environment: environment, gitOptions: options, finishNaturally: true);
             }
             catch (IOException ex)
             {

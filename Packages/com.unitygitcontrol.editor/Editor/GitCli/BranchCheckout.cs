@@ -44,7 +44,8 @@ namespace UnityGitControl.GitCli
             var s = snapshot.Local;
             string version = s.ProjectPrefix + "ProjectSettings/ProjectVersion.txt";
             string manifest = s.ProjectPrefix + "Packages/manifest.json";
-            string tracked = Git(s.Root, "ls-tree --name-only -z " + target.Tip + " -- " + Arg(version) + " " + Arg(manifest));
+            string tracked = Run(s.Root, "ls-tree --name-only -z " + target.Tip + " -- " + Arg(version) + " " + Arg(manifest),
+                CancellationToken.None, gitOptions: LiteralPathspecs);
             string[] present = tracked.Split('\0');
             if (!present.Contains(version) || !present.Contains(manifest))
                 throw new IOException("The destination does not contain this Unity project's version and package manifest.");

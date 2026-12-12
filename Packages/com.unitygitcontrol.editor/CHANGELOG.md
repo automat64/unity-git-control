@@ -4,6 +4,12 @@ To install any public version listed here, copy the Git URL under that version. 
 
 Versions 0.1.0-rc.1 and 0.1.0-rc.2 were private release candidates.
 
+## Unreleased
+
+### Fixed
+
+- Git hooks can use wildcard patterns such as `*.cs` again. Previously, hooks could miss matching files and allow a commit or push that should have been blocked.
+
 ## 0.1.0-rc.3
 
 First public release candidate. Review and commit Unity assets, sync branches, inspect history and diffs, and manage Git LFS locks from the Editor.
