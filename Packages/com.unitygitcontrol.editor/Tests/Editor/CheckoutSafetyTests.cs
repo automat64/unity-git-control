@@ -205,6 +205,20 @@ namespace UnityGitControl.Tests
                 Assert.That(CheckoutSafety.MissingDataAssets(prefix, new[] { broad }, new string[1]), Is.Null, broad);
         }
 
+        [TestCase("ExtraPackage/Scenes/Open.unity", true)]
+        [TestCase("ExtraPackage/Scenes/Open.unity.meta", true)]
+        [TestCase("ExtraPackage/Scenes.meta", true)]
+        [TestCase("ExtraPackage/Scenes/Other.unity", false)]
+        public void LocalPackageFilesUsePhysicalPathsInTheProjectRepository(string incoming, bool touched)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "fixture");
+            string host = Path.Combine(root, "Host");
+            string source = Path.Combine(root, "ExtraPackage/Scenes/Open.unity");
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { incoming };
+            Assert.That(CheckoutSafety.TouchesPackageFile(paths, "Host/", host, source), Is.EqualTo(touched));
+            Assert.That(CheckoutSafety.TouchesPackageFile(paths, "", host, source), Is.False);
+        }
+
         [Test]
         public void ScopedRevertProtectsAnAffectedLoadedSceneAndDirtyAsset()
         {
@@ -243,6 +257,10 @@ namespace UnityGitControl.Tests
                 string text = folder + "/incoming.txt";
                 File.Copy(Path.Combine(EditorApplication.applicationContentsPath, "Resources/Fonts/RobotoMono-Regular.ttf"), path);
                 File.WriteAllText(text, "before");
+                Directory.CreateDirectory(Path.Combine(repo, "ProjectSettings"));
+                Directory.CreateDirectory(Path.Combine(repo, "Packages"));
+                File.WriteAllText(Path.Combine(repo, "ProjectSettings/ProjectVersion.txt"), "fixture");
+                File.WriteAllText(Path.Combine(repo, "Packages/manifest.json"), "{}");
                 AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
                 var font = AssetDatabase.LoadAssetAtPath<Font>(path);
                 var atlas = (Texture2D)font.material.mainTexture;
