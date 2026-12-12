@@ -298,7 +298,7 @@ namespace UnityGitControl.Editor
             {
                 var group = row.userData as ChangeGroup;
                 if (group == null) return;
-                string path = group.Members.Count == 1 ? group.Members[0].Path : group.Path;
+                string path = group.DisplayPath;
                 if (group.IsUntracked)
                     e.menu.AppendAction("Delete permanently…", _ => ReviewRow(group, LocalAction.Delete));
                 if (group.Members.Any(m => m.Unstaged || m.Untracked))
@@ -336,7 +336,7 @@ namespace UnityGitControl.Editor
             var texture = assetPath.StartsWith("Assets/", StringComparison.Ordinal) || assetPath.StartsWith("Packages/", StringComparison.Ordinal)
                 ? AssetDatabase.GetCachedIcon(assetPath) : null;
             row.Q<Image>().image = texture != null ? texture : EditorGUIUtility.FindTexture("DefaultAsset Icon");
-            string path = group.Members.Count == 1 ? group.Members[0].Path : group.Path;
+            string path = group.DisplayPath;
             item.text = (path.StartsWith(prefix, StringComparison.Ordinal) ? path.Substring(prefix.Length) : path)
                 + (group.Members.Count > 1 ? "  +meta" : "");
             row.tooltip = string.Join("\n", group.Members.Select(m => m.Path + "   " + Describe(m)));

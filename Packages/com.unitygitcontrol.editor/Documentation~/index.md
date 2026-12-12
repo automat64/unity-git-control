@@ -14,6 +14,8 @@ For large binary assets, set up LFS in the repository before adding the files. F
 
 In **Pending Changes**, check the asset groups in the list, then click **Stage** or **Unstage** above the commit message. An asset and its changed `.meta` share a row. If a file has both staged and unstaged edits, review the paths before changing its staged version. Unstage keeps the working files on disk.
 
+If you move an asset and edit it or its `.meta`, Git may recognize only one of the two renames. **Pending Changes** then shows the new path and a separate deletion at the old path. Check both rows before using **Commit selected** or **Unstage**. If you check only one, the window names both paths. Clear any filters to find the other row.
+
 Select a staged row to see its diff against HEAD. Use the file picker to inspect the asset or its metadata. When you select several groups, choose a file to preview. Text previews display up to 64,000 characters.
 
 Staging a file enables the commit message. **Commit selected (N)** commits the staged versions of the checked groups. Other staged groups stay in the index, and newer working edits stay on disk. Clear the selection to use **Commit all staged (N)**, which includes staged groups hidden by a filter. The button count is in asset groups. A changed index or HEAD requires a fresh review. For a submodule, stage its commit reference using Git. Either commit action can include that staged reference while preserving the submodule checkout.
