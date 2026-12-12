@@ -242,6 +242,67 @@ namespace UnityGitControl.Tests
             Assert.That(Git("diff --cached --name-only"), Is.EqualTo(commitAll ? "" : "other"));
         }
 
+        [TestCase(false, LocalAction.CommitSelected)]
+        [TestCase(true, LocalAction.CommitSelected)]
+        [TestCase(false, LocalAction.Unstage)]
+        [TestCase(true, LocalAction.Unstage)]
+        public void UnityMoveRequiresBothRowsWhenOnlyOneRenameIsDetected(bool rewriteMeta, LocalAction action)
+        {
+            const string source = "Game/Assets/Old [1].txt", destination = "Game/Assets/New [1].txt";
+            const string metadata = "fileFormatVersion: 2\nguid: 0123456789abcdef0123456789abcdef\nDefaultImporter:\n  userData: ";
+            string project = Path.Combine(repo, "Game");
+            Directory.CreateDirectory(Path.Combine(project, "Assets"));
+            string oldFile = Path.Combine(repo, source), newFile = Path.Combine(repo, destination);
+            File.WriteAllText(oldFile, "original asset");
+            File.WriteAllText(oldFile + ".meta", metadata + "original");
+            Git("add .");
+            Git("commit -qm base");
+            string head = Git("rev-parse HEAD");
+            File.Move(oldFile, newFile);
+            File.Move(oldFile + ".meta", newFile + ".meta");
+            // A large size change keeps the rewritten member below Git's rename threshold.
+            if (rewriteMeta) File.WriteAllText(newFile + ".meta", metadata + new string('c', 512));
+            else File.WriteAllText(newFile, new string('d', 512));
+            File.WriteAllText(Path.Combine(repo, "other.txt"), "keep staged");
+            Git("add -A");
+            string index = Git("write-tree");
+            File.WriteAllText(newFile, "later edit");
+
+            var state = new GitStatusReader(project).Read(CancellationToken.None);
+            var moved = state.Groups.Single(g => g.Path == destination);
+            var removed = state.Groups.Single(g => g.Path == source).Members.Single();
+            Assert.That(moved.Members.Single(p => p.XY[0] == 'R').OriginalPath, Is.EqualTo(rewriteMeta ? source : source + ".meta"));
+            Assert.That(moved.Members.Count(p => p.XY[0] == 'A'), Is.EqualTo(1));
+            Assert.That(removed.XY[0], Is.EqualTo('D'));
+
+            var changes = new LocalChanges(project);
+            foreach (string half in new[] { destination, source })
+            {
+                var error = Assert.Throws<IOException>(() => changes.Review(action, new[] { half }, CancellationToken.None));
+                Assert.That(error.Message, Does.Contain(destination).And.Contain(removed.Path));
+            }
+            Assert.That(Git("rev-parse HEAD"), Is.EqualTo(head));
+            Assert.That(Git("write-tree"), Is.EqualTo(index));
+            var unrelated = changes.Review(action, new[] { "other.txt" }, CancellationToken.None);
+            Assert.That(unrelated.Paths, Is.EqualTo(new[] { "other.txt" }));
+
+            var review = changes.Review(action, new[] { source, destination }, CancellationToken.None);
+            Assert.That(review.Paths, Is.EquivalentTo(new[] { source, source + ".meta", destination, destination + ".meta" }));
+            changes.Apply(review, "move asset", false, CancellationToken.None);
+            if (action == LocalAction.CommitSelected)
+            {
+                Assert.That(Git("diff --name-only -z " + index + " HEAD -- Game/Assets"), Is.Empty);
+                Assert.That(Git("write-tree"), Is.EqualTo(index));
+            }
+            else
+            {
+                Assert.That(Git("rev-parse HEAD"), Is.EqualTo(head));
+                Assert.That(Git("ls-files -z -- Game/Assets"), Is.EqualTo(source + "\0" + source + ".meta\0"));
+            }
+            Assert.That(Git("diff --cached --name-only"), Is.EqualTo("other.txt"));
+            Assert.That(File.ReadAllText(newFile), Is.EqualTo("later edit"));
+        }
+
         [Test]
         public void CommitSelectedIncludesStagedRenameAndDeletion()
         {

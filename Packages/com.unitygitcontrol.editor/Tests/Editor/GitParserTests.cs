@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -24,6 +25,32 @@ namespace UnityGitControl.Tests
             Assert.That(group.Members[0].OriginalPath, Is.EqualTo("old\tname"));
             Assert.That(group.Members[0].Staged && group.Members[0].Unstaged && group.Members[1].Untracked, Is.True);
             Assert.That(state.Groups.Single(g => g.Path == "unresolved").Members[0].Conflict, Is.True);
+        }
+
+        [TestCase("Project/Packages/com.example/Old.txt", "R.", "D.", true)]
+        [TestCase("Project/Packages/com.example/Old.txt", "C.", "D.", false)]
+        [TestCase("Project/Packages/com.example/Old.txt", "R.", ".D", false)]
+        [TestCase("Project/Docs/Old.txt", "R.", "D.", false)]
+        [TestCase("Other/Assets/Old.txt", "R.", "D.", false)]
+        public void UnityMoveCheckUsesStagedRemovalsInTheCurrentProject(string source, string status, string companion, bool split)
+        {
+            const string destination = "Project/Assets/New.txt";
+            var state = PorcelainStatus.Parse(Headers +
+                "2 " + status + " N... 100644 100644 100644 abc abc " + status[0] + "100 " + destination + "\0" + source + "\0" +
+                "1 " + companion + " N... 100644 100644 000000 def def " + source + ".meta\0", "root", "Project/", null);
+            Assert.That(state.FindSplitStagedMove(new HashSet<string> { destination }).HasValue, Is.EqualTo(split));
+        }
+
+        [TestCase("Project/Assets/New.txt.meta", false)]
+        [TestCase("Project/Assets/Other.txt.meta", true)]
+        public void UnityMoveWithTwoRenamesOnlyNeedsBothRowsWhenDestinationsDiffer(string meta, bool split)
+        {
+            const string destination = "Project/Assets/New.txt";
+            var state = PorcelainStatus.Parse(Headers +
+                "2 R. N... 100644 100644 100644 abc abc R100 " + destination + "\0Project/Assets/Old.txt\0" +
+                "2 R. N... 100644 100644 100644 def def R100 " + meta + "\0Project/Assets/Old.txt.meta\0",
+                "root", "Project/", null);
+            Assert.That(state.FindSplitStagedMove(new HashSet<string> { destination }).HasValue, Is.EqualTo(split));
         }
 
         [TestCase("? unterminated")]

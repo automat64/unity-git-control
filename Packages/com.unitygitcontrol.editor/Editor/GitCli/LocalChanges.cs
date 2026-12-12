@@ -47,6 +47,10 @@ namespace UnityGitControl.GitCli
                 if (identity.Status == SetupStatus.Blocked) throw new IOException(identity.Detail);
             }
             var keys = new HashSet<string>(selection, StringComparer.Ordinal);
+            if ((action == LocalAction.CommitSelected || action == LocalAction.Unstage) &&
+                state.FindSplitStagedMove(keys) is { } split)
+                throw new IOException("Select both " + split.first.DisplayPath + " and " + split.second.DisplayPath +
+                    " to keep the Unity asset and its .meta together. Clear filters if needed.");
             var groups = state.Groups.Where(g => keys.Contains(g.Path)).ToArray();
             bool revert = action == LocalAction.Revert;
             if (revert && (groups.Length == 0 || groups.Length != keys.Count || groups.Any(g => !g.CanRevert)))

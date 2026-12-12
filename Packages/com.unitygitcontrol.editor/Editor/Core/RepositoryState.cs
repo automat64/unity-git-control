@@ -29,6 +29,7 @@ namespace UnityGitControl.Core
     {
         public readonly string Path;
         public readonly IReadOnlyList<ChangedPath> Members;
+        public string DisplayPath => Members.Count == 1 ? Members[0].Path : Path;
         public bool IsUntracked => Members.All(p => p.Untracked && !p.Path.EndsWith("/", StringComparison.Ordinal));
         public bool CanRevert => Members.Any(p => p.CanRevert) &&
             Members.All(p => p.CanRevert || (p.Staged && !p.Unstaged && p.XY[0] != 'D'));
@@ -54,14 +55,34 @@ namespace UnityGitControl.Core
             Head = head;
             Upstream = upstream;
             Operation = operation;
-            Groups = Array.AsReadOnly(paths.GroupBy(GroupPath, StringComparer.Ordinal)
+            Groups = Array.AsReadOnly(paths.GroupBy(p => GroupPath(p.Path), StringComparer.Ordinal)
                 .OrderBy(g => g.Key, StringComparer.Ordinal)
                 .Select(g => new ChangeGroup(g.Key, g)).ToArray());
         }
 
-        private string GroupPath(ChangedPath entry)
+        public (ChangeGroup first, ChangeGroup second)? FindSplitStagedMove(ISet<string> selection)
         {
-            string path = entry.Path;
+            // Git can report one half of a Unity move as a rename and the other as
+            // a deletion and addition. Match the rows that remove the original pair.
+            var removals = new Dictionary<string, ChangeGroup>(StringComparer.Ordinal);
+            foreach (var group in Groups)
+            {
+                foreach (var member in group.Members)
+                {
+                    if (!member.Staged) continue;
+                    string source = member.XY[0] == 'R' ? member.OriginalPath : member.XY[0] == 'D' ? member.Path : null;
+                    if (source == null) continue;
+                    string key = GroupPath(source);
+                    if (removals.TryGetValue(key, out var other) && selection.Contains(other.Path) != selection.Contains(group.Path))
+                        return (other, group);
+                    removals[key] = group;
+                }
+            }
+            return null;
+        }
+
+        private string GroupPath(string path)
+        {
             bool asset = path.StartsWith(ProjectPrefix + "Assets/", StringComparison.Ordinal)
                 || path.StartsWith(ProjectPrefix + "Packages/", StringComparison.Ordinal);
             return asset && path.EndsWith(".meta", StringComparison.Ordinal)

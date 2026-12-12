@@ -9,6 +9,7 @@ Versions 0.1.0-rc.1 and 0.1.0-rc.2 were private release candidates.
 ### Fixed
 
 - Git hooks can use wildcard patterns such as `*.cs` again. Previously, hooks could miss matching files and allow a commit or push that should have been blocked.
+- **Commit selected** and **Unstage** now require both rows when Git detects only one rename in a staged Unity asset move. This prevents leaving the old asset without its `.meta` or the old `.meta` without its asset.
 
 ## 0.1.0-rc.3
 
