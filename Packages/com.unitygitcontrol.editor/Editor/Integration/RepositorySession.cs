@@ -139,8 +139,15 @@ namespace UnityGitControl.Editor
         internal static Task<T> RunSync<T>(Func<RemoteSync, T> operation) =>
             RunExclusive(project => Task.Run(() => operation(sync ??= new RemoteSync(project))));
 
-        internal static Task<T> RunLocks<T>(Func<LfsLocks, T> operation) =>
-            RunExclusive(project => Task.Run(() => operation(new LfsLocks(project))));
+        internal static Task<T> RunLocks<T>(Func<LfsLocks, T> operation) => RunExclusive(project =>
+        {
+            // Check Unity edits after the server replies. Only the worker waits for the Editor.
+            var editor = TaskScheduler.FromCurrentSynchronizationContext();
+            void CheckRelease(string prefix, string path) =>
+                Task.Factory.StartNew(() => CheckoutSafety.CheckLockRelease(prefix, path), CancellationToken.None,
+                    TaskCreationOptions.None, editor).GetAwaiter().GetResult();
+            return Task.Run(() => operation(new LfsLocks(project, CheckRelease)));
+        });
 
         internal static Task<T> RunLockRules<T>(Func<LockRules, T> operation) =>
             RunExclusive(project => Task.Run(() => operation(new LockRules(project))));

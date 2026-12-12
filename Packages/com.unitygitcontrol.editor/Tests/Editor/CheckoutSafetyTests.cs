@@ -220,6 +220,53 @@ namespace UnityGitControl.Tests
         }
 
         [Test]
+        public void LockReleaseProtectsOnlyTheDirtySceneOrAssetAndItsMetadata()
+        {
+            const string prefix = "Game/";
+            string path = AssetDatabase.GenerateUniqueAssetPath("Assets/LockFixture.mat");
+            string scenePath = AssetDatabase.GenerateUniqueAssetPath("Assets/LockFixture.unity");
+            try
+            {
+                Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+                Assert.DoesNotThrow(() => CheckoutSafety.CheckLockRelease(prefix, prefix + scenePath));
+                var material = new Material(Shader.Find("Sprites/Default"));
+                AssetDatabase.CreateAsset(material, path);
+                EditorUtility.SetDirty(material);
+                EditorSceneManager.MarkSceneDirty(scene);
+                foreach (string target in new[] { path, path + ".meta", scenePath, scenePath + ".meta" })
+                    Assert.That(() => CheckoutSafety.CheckLockRelease(prefix, prefix + target),
+                        Throws.InvalidOperationException.With.Message.Contains(target.Replace(".meta", "")));
+                Assert.DoesNotThrow(() => CheckoutSafety.CheckLockRelease(prefix, prefix + "Assets/Other.mat"));
+                Assert.That(EditorUtility.IsDirty(material) && scene.isDirty, Is.True);
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(scenePath);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
+        public void LockReleaseProtectsUnsavedImporterSettings()
+        {
+            string path = AssetDatabase.GenerateUniqueAssetPath("Assets/LockImporter.txt");
+            try
+            {
+                File.WriteAllText(path, "fixture");
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                var importer = AssetImporter.GetAtPath(path);
+                importer.userData = "unsaved";
+                EditorUtility.SetDirty(importer);
+                Assert.That(() => CheckoutSafety.CheckLockRelease("", path),
+                    Throws.InvalidOperationException.With.Message.Contains(path));
+                Assert.DoesNotThrow(() => CheckoutSafety.CheckLockRelease("", "Assets/Other.txt"));
+                Assert.That(EditorUtility.IsDirty(importer), Is.True);
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [Test]
         public void ScopedRevertProtectsAnAffectedLoadedSceneAndDirtyAsset()
         {
             string path = AssetDatabase.GenerateUniqueAssetPath("Assets/Touched.mat");

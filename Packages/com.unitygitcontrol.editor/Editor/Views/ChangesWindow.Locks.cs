@@ -37,7 +37,7 @@ namespace UnityGitControl.Editor
             lockNotice.text = "Refresh to read locks from a configured remote.";
             tabs.activeTabChanged += (_, active) =>
             {
-                if (active == tab && lockRemote.choices.Count == 0) LoadLockRemotes();
+                if (active == tab && lockRemote.choices.Count == 0) RunLockAction(null);
             };
             tab.schedule.Execute(() =>
             {
@@ -92,30 +92,10 @@ namespace UnityGitControl.Editor
             UpdateLockControls();
         }
 
-        private async void LoadLockRemotes()
-        {
-            if (checkingLocks || RepositorySession.Busy) return;
-            int version = viewVersion;
-            checkingLocks = true;
-            try
-            {
-                var names = await RepositorySession.RunLocks(git => git.Remotes());
-                if (version != viewVersion) return;
-                lockRemote.choices = names.ToList();
-                string upstream = RepositorySession.State?.Upstream;
-                lockRemote.SetValueWithoutNotify(names.FirstOrDefault(n => upstream?.StartsWith(n + "/", StringComparison.Ordinal) == true)
-                    ?? (names.Length == 1 ? names[0] : ""));
-                ClearLocks(names.Length == 0 ? "No Git remotes configured." : "Choose a remote and refresh to verify ownership.");
-            }
-            catch (Exception ex) { if (version == viewVersion) ClearLocks(ex.Message); }
-            finally { checkingLocks = false; }
-        }
-
         private async void RunLockAction(bool? acquiring)
         {
             if (checkingLocks || RepositorySession.Busy) return;
             string remote = lockRemote.value;
-            if (string.IsNullOrEmpty(remote)) { LoadLockRemotes(); return; }
             var expected = RepositorySession.Locks;
             string path = acquiring == true ? SelectedLockPath() : ownedFile.value;
             if (acquiring.HasValue && (expected == null || expected.Remote != remote || string.IsNullOrEmpty(path))) return;
@@ -125,6 +105,21 @@ namespace UnityGitControl.Editor
             ClearLocks(acquiring.HasValue ? "Contacting the lock server…" : "Verifying remote ownership…");
             try
             {
+                if (!acquiring.HasValue)
+                {
+                    string previous = lockRemote.choices.Count == 0 ? null : remote;
+                    var choices = await RepositorySession.RunLocks(git => git.RemoteChoices(previous));
+                    if (version != viewVersion) return;
+                    lockRemote.choices = choices.names.ToList();
+                    lockRemote.SetValueWithoutNotify(choices.selected);
+                    if (string.IsNullOrEmpty(remote) || choices.selected.Length == 0)
+                    {
+                        ClearLocks(choices.names.Length == 0 ? "No Git remotes configured."
+                            : string.IsNullOrEmpty(remote) ? "Choose a remote and refresh to verify ownership."
+                            : "The selected remote was removed or renamed. Choose a remote and refresh to verify ownership.");
+                        return;
+                    }
+                }
                 var result = await RepositorySession.RunLocks(git =>
                 {
                     string notice = "";

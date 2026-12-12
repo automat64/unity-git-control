@@ -86,6 +86,78 @@ namespace UnityGitControl.Tests
             Assert.That(server.LastMutation, Is.EqualTo("/custom/locks/101/unlock"));
         }
 
+        [TestCase("assume-unchanged")]
+        [TestCase("skip-worktree")]
+        public void HiddenEditsBlockUnlockEvenWhenStatusIsClean(string flag)
+        {
+            using var server = new LockServer();
+            Git("remote add team " + server.Url + "/one.git");
+            var locks = new LfsLocks(repo);
+            var expected = locks.Read("team");
+            Git("update-index --" + flag + " -- asset.bin");
+            string file = Path.Combine(repo, "asset.bin");
+            File.WriteAllText(file, "edited locally");
+            Assert.That(Git("status --porcelain -- asset.bin"), Is.Empty);
+            Assert.That(() => locks.Change(expected, "asset.bin", false),
+                Throws.TypeOf<IOException>().With.Message.Contains(flag));
+            Assert.That(server.Mutations, Is.Zero);
+            Assert.That(File.ReadAllText(file), Is.EqualTo("edited locally"));
+            Assert.That(File.GetAttributes(file) & FileAttributes.ReadOnly, Is.EqualTo((FileAttributes)0));
+        }
+
+        [Test]
+        public void CheckForUnsavedEditsRunsAfterServerVerificationAndCanPreventRelease()
+        {
+            using var server = new LockServer();
+            Git("remote add team " + server.Url + "/one.git");
+            bool dirty = false;
+            server.BeforeSecondResponse = () => dirty = true;
+            string project = Directory.CreateDirectory(Path.Combine(repo, "Game")).FullName;
+            var locks = new LfsLocks(project, (prefix, path) =>
+            {
+                Assert.That(prefix, Is.EqualTo("Game/"));
+                Assert.That(path, Is.EqualTo("asset.bin"));
+                if (dirty) throw new InvalidOperationException("Unsaved edit");
+            });
+            var expected = locks.Read("team");
+            Assert.That(() => locks.Change(expected, "asset.bin", false),
+                Throws.InvalidOperationException.With.Message.Contains("Unsaved edit"));
+            Assert.That(server.Mutations, Is.Zero);
+        }
+
+        [Test]
+        public void EndpointIsRecheckedAfterWaitingForTheEditor()
+        {
+            using var server = new LockServer();
+            Git("remote add team " + server.Url + "/one.git");
+            var locks = new LfsLocks(repo, (prefix, path) => Git("config lfs.pushurl " + server.Url + "/two.git/info/lfs"));
+            var expected = locks.Read("team");
+            Assert.That(() => locks.Change(expected, "asset.bin", false),
+                Throws.TypeOf<IOException>().With.Message.Contains("Repository or endpoint changed"));
+            Assert.That(server.Mutations, Is.Zero);
+        }
+
+        [Test]
+        public void RemoteChoicesUseExactUpstreamAndNeverSubstituteForARemovedSelection()
+        {
+            Git("remote add team ../unused");
+            Git("config remote.team.fetch +refs/heads/*:refs/remotes/team-short/*");
+            Git("remote add team/alt ../other");
+            Git("config branch.main.remote team/alt");
+            Git("config branch.main.merge refs/heads/main");
+            var locks = new LfsLocks(repo);
+            Assert.That(locks.RemoteChoices(null).selected, Is.EqualTo("team/alt"));
+            Git("remote add third ../third");
+            var refreshed = locks.RemoteChoices("team");
+            Assert.That(refreshed.names, Is.EquivalentTo(new[] { "team", "team/alt", "third" }));
+            Assert.That(refreshed.selected, Is.EqualTo("team"));
+            Git("remote rename team/alt renamed");
+            var renamed = locks.RemoteChoices("team/alt");
+            Assert.That(renamed.names, Is.EquivalentTo(new[] { "team", "renamed", "third" }));
+            Assert.That(renamed.selected, Is.Empty);
+            Assert.That(locks.RemoteChoices(renamed.selected).selected, Is.Empty);
+        }
+
         // All URLs point to loopback. Change the local repository after the plain verification
         // request has arrived but before Git LFS can receive its response.
         private sealed class LockServer : IDisposable
