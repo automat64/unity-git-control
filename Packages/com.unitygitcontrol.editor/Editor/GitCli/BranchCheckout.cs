@@ -26,9 +26,7 @@ namespace UnityGitControl.GitCli
             if (s.Head == "(initial)") throw new IOException("Create the first commit before switching branches.");
             if (s.Operation != null) throw new IOException("Finish the ongoing Git operation before switching branches.");
             if (s.Groups.Count != 0) throw new IOException("Switch requires a clean index and working tree, including untracked files. Review Changes.");
-            var entries = Git(s.Root, "ls-files -v -z").Split('\0');
-            if (entries.Any(e => e.Length > 0 && (e[0] == 'S' || char.IsLower(e[0]))))
-                throw new IOException("Git hides changes for skip-worktree or assume-unchanged entries. Review these entries with Git before switching.");
+            GitCheckout.RequireVisibleChanges(s.Root);
             var actual = now.Refs.SingleOrDefault(r => r.FullName == target.FullName);
             if (actual == null || actual.Tip != target.Tip) throw new IOException("The destination branch changed. Refresh Branches and select it again.");
             if (!actual.IsLocal || actual.SymbolicTarget.Length != 0 || actual.Name == s.Branch || actual.InWorktree ||
@@ -42,16 +40,7 @@ namespace UnityGitControl.GitCli
         {
             RequireCurrent(snapshot, target);
             var s = snapshot.Local;
-            string version = s.ProjectPrefix + "ProjectSettings/ProjectVersion.txt";
-            string manifest = s.ProjectPrefix + "Packages/manifest.json";
-            string tracked = Run(s.Root, "ls-tree --name-only -z " + target.Tip + " -- " + Arg(version) + " " + Arg(manifest),
-                CancellationToken.None, gitOptions: LiteralPathspecs);
-            string[] present = tracked.Split('\0');
-            if (!present.Contains(version) || !present.Contains(manifest))
-                throw new IOException("The destination does not contain this Unity project's version and package manifest.");
-            var paths = GitCheckout.ChangedPaths(s.Root, s.Head, target.Tip);
-            if (paths.Contains(version, StringComparer.OrdinalIgnoreCase))
-                throw new IOException("The target changes the Unity project version. Close the Editor and switch with Git.");
+            var paths = GitCheckout.ProjectChanges(s, target.Tip);
             // Deletions still matter for scene safety, but need no destination LFS object.
             var written = Git(s.Root, "diff --name-only --diff-filter=d --no-renames -z " + s.Head + " " + target.Tip + " --")
                 .Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);

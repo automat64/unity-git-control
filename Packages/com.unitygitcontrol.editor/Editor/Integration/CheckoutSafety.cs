@@ -58,8 +58,7 @@ namespace UnityGitControl.Editor
             for (int i = 0; i < SceneManager.sceneCount; i++)
             {
                 var scene = SceneManager.GetSceneAt(i);
-                bool touched = !string.IsNullOrEmpty(scene.path) && TouchesAsset(paths, prefix,
-                    restoringMissingAssets ? ProjectAssetPath(scene.path) : scene.path);
+                bool touched = !string.IsNullOrEmpty(scene.path) && TouchesAsset(paths, prefix, scene.path);
                 if (scene.isDirty && (!restoringMissingAssets || touched)) blockers.Add("Save unsaved scene changes in " +
                     (string.IsNullOrEmpty(scene.path) ? "the untitled scene" : scene.path) + ".");
                 if (touched)
@@ -69,7 +68,7 @@ namespace UnityGitControl.Editor
             {
                 if (!EditorUtility.IsPersistent(asset) || !EditorUtility.IsDirty(asset)) continue;
                 string path = AssetDatabase.GetAssetPath(asset);
-                if (restoringMissingAssets && !TouchesAsset(paths, prefix, ProjectAssetPath(path))) continue;
+                if (restoringMissingAssets && !TouchesAsset(paths, prefix, path)) continue;
                 bool inAssets = path.StartsWith("Assets/", StringComparison.Ordinal);
                 if (!inAssets && !IsEditablePackageAsset(path) && !path.StartsWith("ProjectSettings/", StringComparison.Ordinal)) continue;
                 if (inAssets && IsGeneratedImportObject(asset, path) && !TouchesAsset(paths, prefix, path)) continue;
@@ -81,24 +80,33 @@ namespace UnityGitControl.Editor
                     "If a flag persists after saving, see 'When Unity blocks a checkout' in the package documentation.");
         }
 
-        private static string ProjectAssetPath(string path)
-        {
-            // A local package may expose source files under a virtual Packages/ path.
-            if (!path.StartsWith("Packages/", StringComparison.Ordinal)) return path;
-            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path);
-            if (package?.source != PackageSource.Local) return path;
-            string physical = Path.GetFullPath(Path.Combine(package.resolvedPath, path.Substring(package.assetPath.Length).TrimStart('/'))).Replace('\\', '/');
-            string assets = Application.dataPath + "/";
-            return physical.StartsWith(assets, StringComparison.OrdinalIgnoreCase) ? "Assets/" + physical.Substring(assets.Length) : path;
-        }
-
         private static bool TouchesAsset(HashSet<string> paths, string prefix, string path)
         {
-            if (paths.Contains(prefix + path)) return true;
+            if (TouchesPath(paths, prefix + path)) return true;
+            if (!path.StartsWith("Packages/", StringComparison.Ordinal)) return false;
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path);
+            if (package == null || (package.source != PackageSource.Local && package.source != PackageSource.Embedded)) return false;
+            string physical = Path.Combine(package.resolvedPath, path.Substring(package.assetPath.Length).TrimStart('/'));
+            return TouchesPackageFile(paths, prefix, Path.GetDirectoryName(Application.dataPath), physical);
+        }
+
+        internal static bool TouchesPackageFile(HashSet<string> paths, string prefix, string project, string file)
+        {
+            // A file: package can be a sibling of the project in the same repository.
+            string folder = Path.GetFullPath(project).Replace('\\', '/').TrimEnd('/') + "/";
+            if (!folder.EndsWith("/" + prefix, StringComparison.OrdinalIgnoreCase)) return false;
+            string root = folder.Substring(0, folder.Length - prefix.Length);
+            string physical = Path.GetFullPath(file).Replace('\\', '/');
+            return physical.StartsWith(root, StringComparison.OrdinalIgnoreCase) && TouchesPath(paths, physical.Substring(root.Length));
+        }
+
+        private static bool TouchesPath(HashSet<string> paths, string path)
+        {
+            if (paths.Contains(path)) return true;
             // Replacing a folder's GUID can reimport its children.
             for (;;)
             {
-                if (paths.Contains(prefix + path + ".meta")) return true;
+                if (paths.Contains(path + ".meta")) return true;
                 int slash = path.LastIndexOf('/');
                 if (slash < 0) return false;
                 path = path.Substring(0, slash);

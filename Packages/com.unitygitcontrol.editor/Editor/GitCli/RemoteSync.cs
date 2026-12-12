@@ -178,6 +178,7 @@ namespace UnityGitControl.GitCli
         {
             RequireBranch(c);
             if (c.Local.Groups.Count != 0) throw new IOException("Pull requires a clean index and working tree, including untracked files. Review Changes.");
+            RequireVisibleChanges(c.Local.Root);
         }
 
         public SyncComparison PreparePull(SyncComparison expected)
@@ -192,7 +193,7 @@ namespace UnityGitControl.GitCli
 
         public (string[] paths, string[] lfsPaths) PrepareCheckout(SyncComparison c)
         {
-            string[] paths = ChangedPaths(c.Local.Root, c.Local.Head, c.Tip);
+            string[] paths = ProjectChanges(c.Local, c.Tip);
             var lfsPaths = LfsPaths(c.Local.Root, c.Tip, paths);
             if (lfsPaths.Length != 0)
             {
@@ -202,8 +203,12 @@ namespace UnityGitControl.GitCli
             return (paths, lfsPaths);
         }
 
-        public string FastForward(SyncComparison prepared, string[] lfsPaths) =>
-            FastForward(prepared, lfsPaths, () => { });
+        public string FastForward(SyncComparison prepared, string[] lfsPaths)
+        {
+            // Direct callers have no Editor checkout plan. Validate the same immutable destination.
+            ProjectChanges(prepared.Local, prepared.Tip);
+            return FastForward(prepared, lfsPaths, () => { });
+        }
 
         internal string FastForward(SyncComparison prepared, string[] lfsPaths, Action beforeWrite)
         {
@@ -214,7 +219,7 @@ namespace UnityGitControl.GitCli
                 throw new IOException("The reviewed fast-forward is no longer available. Fetch and inspect again.");
             try
             {
-                Run(c.Local.Root, "merge --ff-only --no-autostash --no-squash --commit --no-edit --no-overwrite-ignore -- " + c.Tip, CancellationToken.None, gitOptions: "-c filter.lfs.required=true ", finishNaturally: true);
+                Run(c.Local.Root, "merge --ff-only --no-autostash --no-squash --commit --no-edit --no-overwrite-ignore -- " + c.Tip, CancellationToken.None, gitOptions: "-c submodule.recurse=false -c filter.lfs.required=true ", finishNaturally: true);
             }
             catch (IOException ex)
             {
@@ -223,8 +228,16 @@ namespace UnityGitControl.GitCli
             var actual = reader.Read(CancellationToken.None);
             if (actual.Branch != prepared.Local.Branch || actual.Head != prepared.Tip)
                 throw new IOException("Git returned from pull but HEAD differs. Inspect history and Changes before retrying.");
+            string result = "Fast-forwarded " + actual.Branch + " to " + actual.Head.Substring(0, 8) + ".";
             VerifyHydrated(prepared.Local.Root, lfsPaths);
-            return "Fast-forwarded " + actual.Branch + " to " + actual.Head.Substring(0, 8) + ".";
+            if (actual.Groups.Count != 0)
+            {
+                var remaining = actual.Groups.Take(10).Select(g => g.DisplayPath +
+                    (g.Members.Any(p => p.Submodule?.StartsWith("S", StringComparison.Ordinal) == true) ? " (submodule)" : ""));
+                throw new IOException(result + " Changes remain after checkout. Review Pending Changes before continuing.\n" +
+                    string.Join("\n", remaining) + (actual.Groups.Count > 10 ? "\n…" : ""));
+            }
+            return result;
         }
     }
 }
