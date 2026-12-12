@@ -4,7 +4,17 @@ To install any public version listed here, copy the Git URL under that version. 
 
 Versions 0.1.0-rc.1 and 0.1.0-rc.2 were private release candidates.
 
-## Unreleased
+## 0.1.0-rc.4
+
+This release candidate protects staged Unity moves, checks outgoing LFS history and makes checkout and lock operations safer.
+
+**Install this version**
+
+```text
+https://github.com/automat64/unity-git-control.git?path=/Packages/com.unitygitcontrol.editor#v0.1.0-rc.4
+```
+
+[GitHub release notes](https://github.com/automat64/unity-git-control/releases/tag/v0.1.0-rc.4)
 
 ### Fixed
 
