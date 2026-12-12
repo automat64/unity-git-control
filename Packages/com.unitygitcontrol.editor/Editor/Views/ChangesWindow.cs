@@ -28,6 +28,9 @@ namespace UnityGitControl.Editor
         [MenuItem("Window/Unity Git Control/Changes")]
         public static void Open() => GetWindow<ChangesWindow>("Unity Git Control");
 
+        internal static bool HasCommitDraft() => Resources.FindObjectsOfTypeAll<ChangesWindow>()
+            .Any(window => !string.IsNullOrWhiteSpace(window.message?.value));
+
         private void OnEnable()
         {
             RepositorySession.Open();
@@ -62,6 +65,10 @@ namespace UnityGitControl.Editor
             context = WorkspaceUI.Cell(header, "ugc-primary");
             context.name = "repository";
             rootName = WorkspaceUI.Cell(header, "ugc-root-name");
+            var updates = new PackageUpdateBanner(PackageUpdates.Shared);
+            root.Add(updates);
+            if (!Application.isBatchMode)
+                updates.schedule.Execute(() => _ = PackageUpdates.Shared.Check(false, DateTime.UtcNow)).Every(60000);
             CreateSetupPanel(root);
             var tabs = new TabView();
             tabs.style.flexGrow = 1;

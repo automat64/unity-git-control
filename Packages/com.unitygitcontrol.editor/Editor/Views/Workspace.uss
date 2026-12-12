@@ -96,6 +96,16 @@
     padding: 1px 3px;
 }
 .ugc-actions > Button { margin: 1px 2px; }
+#package-updates {
+    background-color: var(--ugc-surface);
+    border-left-width: 3px;
+    border-left-color: var(--ugc-staged);
+    padding: 5px 6px;
+}
+.ugc-update-description { flex-grow: 1; flex-basis: 260px; min-width: 0; }
+.ugc-update-description > Label { white-space: normal; }
+#update-summary { -unity-font-style: bold; color: var(--ugc-staged); }
+#package-update { -unity-font-style: bold; }
 #pending-file-actions { padding: 0; margin-bottom: 4px; }
 #pending-file-actions > Button { flex-grow: 1; min-height: 24px; }
 .ugc-search { flex-grow: 1; min-width: 80px; max-width: 320px; margin-left: auto; }
