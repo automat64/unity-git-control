@@ -47,7 +47,8 @@ namespace UnityGitControl.Editor
             viewVersion++;
             CancelLocalReads();
             stagedState = null;
-            commitReview = review = diffReview = null;
+            draft = new CommitDraft();
+            review = diffReview = null;
             running = false;
             rootVisualElement.Clear();
             var root = rootVisualElement;
@@ -141,7 +142,12 @@ namespace UnityGitControl.Editor
                 if (e.newValue) list.SetSelection(Enumerable.Range(0, groups.Count));
                 else list.ClearSelection();
             });
-            list.selectionChanged += _ => { if (!rebuilding) UpdateSelection(); };
+            list.selectionChanged += _ =>
+            {
+                if (rebuilding) return;
+                draft.SelectionChanged();
+                UpdateSelection();
+            };
             if (!string.IsNullOrEmpty(activeTabName) && tabs.Q<Tab>(activeTabName) is Tab previous)
                 tabs.activeTab = previous;
             tabs.activeTab.tabHeader.AddToClassList("ugc-active");
@@ -188,6 +194,11 @@ namespace UnityGitControl.Editor
                     foldout.text = issues.Length == 0 ? "Repository setup · Ready" : "Repository setup · Review " + string.Join(", ", issues);
                     details.text = string.Join("\n", checks.Select(c => c.Name + " — " + c.Detail));
                     if (checks.Any(c => c.Status == SetupStatus.Blocked)) foldout.value = true;
+                    if (draft.Review != null)
+                    {
+                        draft.RecheckIdentity(checks);
+                        ShowCommitEligibility();
+                    }
                 }
                 catch (OperationCanceledException)
                 {
@@ -234,7 +245,7 @@ namespace UnityGitControl.Editor
             {
                 list.itemsSource = groups;
                 list.RefreshItems();
-                list.SetSelectionWithoutNotify(Enumerable.Range(0, groups.Count).Where(i => selected.Contains(groups[i].Path)));
+                list.SetSelectionWithoutNotify(draft.RestoreSelection(selected, groups, message.value));
             }
             finally { rebuilding = false; }
             UpdateSelection();
