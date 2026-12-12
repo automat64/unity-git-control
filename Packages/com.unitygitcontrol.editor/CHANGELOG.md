@@ -8,6 +8,7 @@ Versions 0.1.0-rc.1 and 0.1.0-rc.2 were private release candidates.
 
 ### Fixed
 
+- **Revert** verifies the SHA-256 digest of restored Git LFS data before replacing any working files, including when a damaged object has the expected size.
 - File Locks checks the repository and server again after verifying ownership. If either changes during the request, the operation stops before sending a lock or unlock.
 - **Push** now uploads Git LFS objects needed by earlier outgoing commits, even if the latest commit deleted the last LFS asset and the clone has no pre-push hook.
 - Git hooks can use wildcard patterns such as `*.cs` again. Previously, hooks could miss matching files and allow a commit or push that should have been blocked.
