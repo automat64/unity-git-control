@@ -7,6 +7,8 @@ namespace UnityGitControl.GitCli
 {
     internal static class GitSetup
     {
+        internal const string CommitIdentityName = "Commit identity";
+
         internal static IReadOnlyList<SetupCheck> Inspect(Func<string, string> git)
         {
             var checks = new List<SetupCheck>();
@@ -28,7 +30,7 @@ namespace UnityGitControl.GitCli
                 return new SetupCheck("Working tree", SetupStatus.Ready, "Unity project is inside a Git working tree.");
             })) return checks;
 
-            Probe("Commit identity", () => CommitIdentity(git));
+            Probe(CommitIdentityName, () => CommitIdentity(git));
             Probe("Remote", () => string.IsNullOrWhiteSpace(git("remote"))
                 ? new SetupCheck("Remote", SetupStatus.Advisory, "Local work is available. To synchronize, add a remote with git remote add origin <clone-url>.")
                 : new SetupCheck("Remote", SetupStatus.Ready, "A remote is configured. Inspect its branch in Incoming / Outgoing."));
@@ -54,14 +56,14 @@ namespace UnityGitControl.GitCli
             try { usable = Complete(git("var GIT_AUTHOR_IDENT")) && Complete(git("var GIT_COMMITTER_IDENT")); }
             catch (GitIdentityException) { usable = false; }
             if (name && email && usable)
-                return new SetupCheck("Commit identity", SetupStatus.Ready, "Git resolved an author and committer name and email.");
+                return new SetupCheck(CommitIdentityName, SetupStatus.Ready, "Git resolved an author and committer name and email.");
 
             var details = new List<string>();
             if (!name) details.Add("Missing user.name. Set it for this repository with git config --local user.name \"Your Name\".");
             if (!email) details.Add("Missing user.email. Set it for this repository with git config --local user.email \"you@example.com\".");
             if (!usable) details.Add("Git needs a complete author and committer for a commit. Check author/committer overrides if configured.");
             else details.Add("Git currently resolves both identities through other settings or defaults. You can commit.");
-            return new SetupCheck("Commit identity", usable ? SetupStatus.Advisory : SetupStatus.Blocked, string.Join(" ", details));
+            return new SetupCheck(CommitIdentityName, usable ? SetupStatus.Advisory : SetupStatus.Blocked, string.Join(" ", details));
         }
 
         // Git can successfully print an ident with an empty <> email. Keep all personal values out of the report.

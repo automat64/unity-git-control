@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using NUnit.Framework;
 using UnityGitControl.Core;
+using UnityGitControl.Editor;
 using UnityGitControl.GitCli;
 
 namespace UnityGitControl.Tests
@@ -99,6 +100,84 @@ namespace UnityGitControl.Tests
             var result = GitSetup.Inspect(args => GitProcess.Run(repo, args, CancellationToken.None, Path.Combine(fixture, "missing-git.exe")));
             Assert.That(result.Single().Status, Is.EqualTo(SetupStatus.Blocked));
             Assert.That(result.Single().Detail, Does.Contain("PATH"));
+        }
+
+        private CommitDraft ReviewFirstOfTwoStagedFiles()
+        {
+            Git("init -q -b main");
+            Git("config core.hooksPath .git/no-hooks");
+            Git("config user.name Fixture");
+            Git("config user.email fixture@example.invalid");
+            Git("commit --allow-empty -qm baseline");
+            File.WriteAllText(Path.Combine(repo, "a.txt"), "a");
+            File.WriteAllText(Path.Combine(repo, "b.txt"), "b");
+            Git("add a.txt b.txt");
+            var draft = new CommitDraft();
+            var review = new LocalChanges(repo).Review(LocalAction.CommitSelected, new[] { "a.txt" }, CancellationToken.None);
+            draft.SetReview(review, GitSetup.CommitIdentity(Git));
+            Assert.That(draft.CanCommit, Is.True);
+            return draft;
+        }
+
+        [TestCase("external commit")]
+        [TestCase("removed file")]
+        [TestCase("filter")]
+        public void CommitDraftRequiresReselectionWhenTheCheckedRowDisappears(string change)
+        {
+            var draft = ReviewFirstOfTwoStagedFiles();
+            var previous = new HashSet<string>(draft.Review.Selection);
+            if (change == "external commit") Git("commit -qm external -- a.txt");
+            if (change == "removed file")
+            {
+                Git("restore --staged -- a.txt");
+                File.Delete(Path.Combine(repo, "a.txt"));
+            }
+            var groups = new GitStatusReader(repo).Read(CancellationToken.None).Groups;
+            var visible = groups.Where(g => change != "filter" || g.Path == "b.txt").ToArray();
+            Assert.That(visible.Select(g => g.Path), Is.EqualTo(new[] { "b.txt" }));
+            Assert.That(draft.RestoreSelection(previous, visible, "Commit a"), Is.Empty);
+            Assert.That(draft.Review, Is.Null);
+            Assert.That(draft.CanCommit, Is.False);
+            draft.RestoreSelection(new HashSet<string>(), groups, "Commit a");
+            Assert.That(draft.NeedsSelection, Is.True, "A refresh or clearing the filter is not an explicit selection.");
+            draft.SelectionChanged();
+            Assert.That(draft.NeedsSelection, Is.False);
+            Assert.That(draft.CanCommit, Is.False, "The new selection still needs a review.");
+        }
+
+        [Test]
+        public void CommitDraftRetainsVisibleRowsAndAllowsAnExplicitClear()
+        {
+            var draft = new CommitDraft();
+            var visible = PorcelainStatus.Parse("# branch.oid abc\0# branch.head main\0? b.txt\0", repo, "", null).Groups;
+            var both = new HashSet<string> { "a.txt", "b.txt" };
+            Assert.That(draft.RestoreSelection(both, visible, ""), Is.EqualTo(new[] { 0 }));
+            Assert.That(draft.NeedsSelection, Is.False);
+            Assert.That(draft.RestoreSelection(both, visible, "Commit both"), Is.EqualTo(new[] { 0 }));
+            Assert.That(draft.NeedsSelection, Is.True);
+            draft.SelectionChanged();
+            Assert.That(draft.RestoreSelection(new HashSet<string>(), visible, "Commit all"), Is.Empty);
+            Assert.That(draft.NeedsSelection, Is.False);
+        }
+
+        [Test]
+        public void CommitDraftRechecksIdentityWithoutChangingTheReview()
+        {
+            var draft = ReviewFirstOfTwoStagedFiles();
+            var review = draft.Review;
+            Git("config user.email \"\"");
+            Git("config committer.email \"\"");
+            draft.RecheckIdentity(GitSetup.Inspect(Git));
+            Assert.That(draft.CanCommit, Is.False);
+            Assert.That(draft.IdentityIssue, Does.Contain("Missing user.email"));
+            Git("config user.email fixture@example.invalid");
+            Git("config --unset committer.email");
+            draft.RecheckIdentity(GitSetup.Inspect(Git));
+            Assert.That(draft.CanCommit, Is.True);
+            Assert.That(draft.IdentityIssue, Is.Null);
+            Assert.That(draft.Review, Is.SameAs(review));
+            Assert.That(Git("rev-parse HEAD").Trim(), Is.EqualTo(review.Head));
+            Assert.That(Git("write-tree").Trim(), Is.EqualTo(review.Before));
         }
 
         [Test]

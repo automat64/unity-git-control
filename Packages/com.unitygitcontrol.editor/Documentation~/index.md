@@ -18,6 +18,8 @@ If you move an asset and edit it or its `.meta`, Git may recognize only one of t
 
 Select a staged row to see its diff against HEAD. Use the file picker to inspect the asset or its metadata. When you select several groups, choose a file to preview. Text previews display up to 64,000 characters.
 
+If a checked row disappears while you have a draft, the commit button stays disabled and your message is preserved. Select the intended files again. To include all staged files, select a row and then deliberately clear the selection. After updating your Git identity, choose **Recheck setup** to update the commit button without changing the selection.
+
 Staging a file enables the commit message. **Commit selected (N)** commits the staged versions of the checked groups. Other staged groups stay in the index, and newer working edits stay on disk. Clear the selection to use **Commit all staged (N)**, which includes staged groups hidden by a filter. The button count is in asset groups. A changed index or HEAD requires a fresh review. For a submodule, stage its commit reference using Git. Either commit action can include that staged reference while preserving the submodule checkout.
 
 Git hooks can use their usual file patterns. For example, a pre-commit hook that runs `git diff --cached --name-only -- '*.cs'` sees the staged scripts included in the proposed commit. **Commit selected** leaves other staged scripts out of that check. File selections in the window still match exact names, including brackets in names such as `File[1].cs`.

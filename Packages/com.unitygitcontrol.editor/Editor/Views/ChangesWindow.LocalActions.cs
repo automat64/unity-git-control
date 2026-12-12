@@ -5,17 +5,54 @@ using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine.UIElements;
 using UnityGitControl.Core;
+using UnityGitControl.GitCli;
 
 namespace UnityGitControl.Editor
 {
+    internal sealed class CommitDraft
+    {
+        internal LocalReview Review { get; private set; }
+        internal bool NeedsSelection { get; private set; }
+        internal string IdentityIssue { get; private set; }
+        internal bool CanCommit => Review != null && !NeedsSelection && IdentityIssue == null;
+
+        internal int[] RestoreSelection(ISet<string> previous, IReadOnlyList<ChangeGroup> visible, string message)
+        {
+            var retained = Enumerable.Range(0, visible.Count).Where(i => previous.Contains(visible[i].Path)).ToArray();
+            // A later refresh with no checked rows must not turn a draft into Commit all.
+            if (retained.Length != previous.Count && !string.IsNullOrWhiteSpace(message))
+            {
+                NeedsSelection = true;
+                Invalidate();
+            }
+            return retained;
+        }
+
+        internal void SelectionChanged() => NeedsSelection = false;
+        internal void Invalidate() => Review = null;
+
+        internal void SetReview(LocalReview review, SetupCheck identity)
+        {
+            Review = review;
+            SetIdentity(identity);
+        }
+
+        internal void RecheckIdentity(IReadOnlyList<SetupCheck> checks) =>
+            SetIdentity(checks.FirstOrDefault(c => c.Name == GitSetup.CommitIdentityName));
+
+        private void SetIdentity(SetupCheck identity) => IdentityIssue = identity == null
+            ? "Check repository setup before committing." : identity.Status == SetupStatus.Blocked ? identity.Detail : null;
+    }
+
     public sealed partial class ChangesWindow
     {
         private const int PageSize = 5000;
         private RepositoryState displayedState, stagedState;
-        private LocalReview review, commitReview, diffReview;
+        private LocalReview review, diffReview;
+        private CommitDraft draft;
         private string[] stagedKeys = Array.Empty<string>();
         private CancellationTokenSource stagedRead, diffRead;
-        private bool rebuilding, running, stagedAll, identityReady;
+        private bool rebuilding, running, stagedAll;
         private int viewVersion, page;
         private string previewText;
         private VisualElement commitBox, confirmation, diffBox, pages, external;
@@ -43,7 +80,7 @@ namespace UnityGitControl.Editor
             WorkspaceUI.Cell(commitBox, "ugc-section", "Commit message");
             message = new TextField { multiline = true, name = "commit-message" };
             commitBox.Add(message);
-            commit = new Button(() => ApplyReview(commitReview)) { name = "review-Commit" };
+            commit = new Button(() => ApplyReview(draft.Review)) { name = "review-Commit" };
             commitBox.Add(commit);
             stagedNotice = TextLabel();
             stagedNotice.name = "staged-notice";
@@ -96,10 +133,21 @@ namespace UnityGitControl.Editor
             unstage.SetEnabled(selected.Any(g => g.Members.Any(m => m.Staged)));
             revert.SetEnabled(selected.Count > 0 && selected.All(g => g.CanRevert));
             var all = displayedState?.Groups.Where(g => g.Members.Any(m => m.Staged)).ToArray() ?? Array.Empty<ChangeGroup>();
-            bool commitAll = selected.Count == 0;
-            var scope = commitAll ? all : selected.Where(g => g.Members.Any(m => m.Staged)).ToArray();
             message.SetEnabled(all.Length > 0);
             message.textEdition.placeholder = all.Length == 0 ? "Check files and click Stage to write a commit message" : "Write a commit message…";
+            if (draft.NeedsSelection)
+            {
+                stagedRead?.Cancel();
+                stagedState = null;
+                if (review == null) ShowDiff(null);
+                commit.text = "Commit selected";
+                commit.tooltip = "";
+                SetStagedNotice("Selected files disappeared or were hidden. Select the files for this message again.");
+                UpdateCommitButton();
+                return;
+            }
+            bool commitAll = selected.Count == 0;
+            var scope = commitAll ? all : selected.Where(g => g.Members.Any(m => m.Staged)).ToArray();
             commit.text = commitAll ? "Commit all staged (" + all.Length + ")" : "Commit selected (" + scope.Length + ")";
             var keys = scope.Select(g => g.Path).OrderBy(p => p, StringComparer.Ordinal).ToArray();
             if (displayedState != stagedState || commitAll != stagedAll || !stagedKeys.SequenceEqual(keys))
@@ -108,7 +156,8 @@ namespace UnityGitControl.Editor
                 stagedState = displayedState;
                 stagedAll = commitAll;
                 stagedKeys = keys;
-                commitReview = null;
+                draft.Invalidate();
+                commit.tooltip = "";
                 SetStagedNotice("");
                 if (review == null) ShowDiff(null);
                 if (keys.Length > 0) ReadStaged(scope, keys, commitAll);
@@ -138,12 +187,9 @@ namespace UnityGitControl.Editor
                     RepositorySession.Refresh();
                     throw new InvalidOperationException("Staged files changed. Refresh Pending Changes.");
                 }
-                commitReview = snapshot;
-                identityReady = identity.Status != SetupStatus.Blocked;
-                commit.tooltip = identityReady ? "" : identity.Detail;
-                SetStagedNotice(identityReady ? "" : identity.Detail);
+                draft.SetReview(snapshot, identity);
                 if (review == null) ShowDiff(snapshot);
-                UpdateCommitButton();
+                ShowCommitEligibility();
             }
             catch (OperationCanceledException)
             {
@@ -163,7 +209,15 @@ namespace UnityGitControl.Editor
             stagedNotice.style.display = notice.Length == 0 ? DisplayStyle.None : DisplayStyle.Flex;
         }
 
-        private void UpdateCommitButton() => commit.SetEnabled(commitReview != null && identityReady && review == null && !running &&
+        private void ShowCommitEligibility()
+        {
+            string notice = draft.IdentityIssue ?? "";
+            commit.tooltip = notice;
+            SetStagedNotice(notice);
+            UpdateCommitButton();
+        }
+
+        private void UpdateCommitButton() => commit.SetEnabled(draft.CanCommit && review == null && !running &&
             !string.IsNullOrWhiteSpace(message.value));
 
         private void CancelLocalReads()
@@ -234,7 +288,7 @@ namespace UnityGitControl.Editor
             commitBox.style.display = DisplayStyle.Flex;
             confirmation.style.display = DisplayStyle.None;
             feedback.text = notice;
-            ShowDiff(commitReview);
+            ShowDiff(draft.Review);
             UpdateCommitButton();
         }
 
@@ -270,7 +324,7 @@ namespace UnityGitControl.Editor
                 if (outcome != null)
                 {
                     stagedRead?.Cancel();
-                    commitReview = null;
+                    draft.Invalidate();
                     ClearReview(outcome);
                     return;
                 }
@@ -305,7 +359,7 @@ namespace UnityGitControl.Editor
                 if (version != viewVersion) return;
                 if (approved.IsCommit) message.SetValueWithoutNotify("");
                 stagedRead?.Cancel();
-                commitReview = null;
+                draft.Invalidate();
                 ClearReview(result);
             }
             catch (Exception ex)
@@ -313,7 +367,7 @@ namespace UnityGitControl.Editor
                 if (version == viewVersion)
                 {
                     stagedState = null;
-                    commitReview = null;
+                    draft.Invalidate();
                     ClearReview(ex.Message);
                 }
             }

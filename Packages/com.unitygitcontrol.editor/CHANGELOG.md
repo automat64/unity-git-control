@@ -8,6 +8,7 @@ Versions 0.1.0-rc.1 and 0.1.0-rc.2 were private release candidates.
 
 ### Fixed
 
+- A refresh or filter that removes a checked row while you have a draft now pauses the commit and keeps your message. **Recheck setup** also updates commit eligibility after an identity change.
 - **File Locks** refreshes the available remotes and uses Git’s exact upstream remote. Releasing a lock now checks hidden Git changes and unsaved Unity edits to the locked file.
 - **Pull** and branch switching now share Unity project checks. Pull reports changes left by submodules or hooks after a fast-forward. Checkout also protects loaded scenes in local packages at their physical paths.
 - **Revert** verifies the SHA-256 digest of restored Git LFS data before replacing any working files, including when a damaged object has the expected size.
