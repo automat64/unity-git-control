@@ -452,6 +452,81 @@ namespace UnityGitControl.Tests
                 Assert.Throws<IOException>(() => changes.Review(LocalAction.Delete, new[] { "Assets/" + name }, CancellationToken.None));
         }
 
+        private void PrepareLfsScratch(string afterClean = null)
+        {
+            Git("lfs install --local --skip-repo");
+            Git("config lfs.storage " + GitProcess.Arg(Path.Combine(repo, ".git", "lfs-data")));
+            string filter = afterClean == null ? "lfs" : "fixture";
+            if (afterClean != null)
+            {
+                // Run the real LFS clean step, then control how the filter exits.
+                Git("config filter.fixture.required true");
+                Git("config filter.fixture.clean " + GitProcess.Arg("git lfs clean -- %f && echo ready > .git/clean-ready && " + afterClean));
+            }
+            File.WriteAllText(Path.Combine(repo, ".gitattributes"), "*.bin filter=" + filter + " -text\n");
+            Git("add .gitattributes");
+            Git("commit -qm filters");
+            Directory.CreateDirectory(Path.Combine(repo, ".git/fixture-hooks"));
+            File.WriteAllText(Path.Combine(repo, ".git/fixture-hooks/pre-push"), "#!/bin/sh\nexit 1\n");
+            File.WriteAllText(Path.Combine(repo, "model.bin"), "staged model");
+        }
+
+        private void AssertNoLfsScratch()
+        {
+            Assert.That(Directory.GetFileSystemEntries(Path.Combine(repo, ".git"), "index.ugc-*"), Is.Empty);
+            Assert.That(File.ReadAllText(Path.Combine(repo, ".git/fixture-hooks/pre-push")), Is.EqualTo("#!/bin/sh\nexit 1\n"));
+        }
+
+        [Test]
+        public void LfsScratchHooksAreIsolatedForStageAndRevert()
+        {
+            PrepareLfsScratch();
+            var changes = new LocalChanges(repo);
+            var selection = new[] { "model.bin" };
+            var stage = changes.Review(LocalAction.Stage, selection, CancellationToken.None);
+            AssertNoLfsScratch();
+            changes.Apply(stage, "", false, CancellationToken.None);
+            AssertNoLfsScratch();
+            Assert.That(Git("show :model.bin"), Does.StartWith("version https://git-lfs"));
+            File.WriteAllText(Path.Combine(repo, "model.bin"), "edited after staging");
+            var revert = changes.Review(LocalAction.Revert, selection, CancellationToken.None);
+            AssertNoLfsScratch();
+            changes.Revert(revert, _ => { });
+            AssertNoLfsScratch();
+            Assert.That(File.ReadAllText(Path.Combine(repo, "model.bin")), Is.EqualTo("staged model"));
+        }
+
+        [Test]
+        public void LfsScratchIsReleasedAfterFilterFailure()
+        {
+            PrepareLfsScratch("exit 1");
+            string tree = Git("write-tree");
+            Assert.Throws<IOException>(() => new LocalChanges(repo).Review(LocalAction.Stage, new[] { "model.bin" }, CancellationToken.None));
+            Assert.That(File.Exists(Path.Combine(repo, ".git/clean-ready")), Is.True);
+            Assert.That(Git("write-tree"), Is.EqualTo(tree));
+            AssertNoLfsScratch();
+        }
+
+        [UnityTest]
+        public IEnumerator LfsScratchIsReleasedAfterCancelledFilterFinishes()
+        {
+            PrepareLfsScratch("i=0; while test ! -f .git/finish-clean && test $i -lt 100; do i=$((i+1)); sleep 0.1; done; " +
+                "test -f .git/finish-clean && echo done > .git/clean-done");
+            string tree = Git("write-tree");
+            using var cancel = new CancellationTokenSource();
+            var task = Task.Run(() => new LocalChanges(repo).Review(LocalAction.Stage, new[] { "model.bin" }, cancel.Token));
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (!File.Exists(Path.Combine(repo, ".git/clean-ready")) && !task.IsCompleted && DateTime.UtcNow < deadline)
+                yield return null;
+            cancel.Cancel();
+            File.WriteAllText(Path.Combine(repo, ".git/finish-clean"), "finish");
+            while (!task.IsCompleted) yield return null;
+            Assert.Throws<OperationCanceledException>(() => task.GetAwaiter().GetResult());
+            Assert.That(File.Exists(Path.Combine(repo, ".git/clean-done")), Is.True);
+            Assert.That(Git("write-tree"), Is.EqualTo(tree));
+            AssertNoLfsScratch();
+        }
+
         [Test]
         public void RevertRestoresDeletedLfsAssetAndMetadataFromTheIndex()
         {

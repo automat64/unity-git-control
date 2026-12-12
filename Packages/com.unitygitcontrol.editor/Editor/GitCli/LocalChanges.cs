@@ -58,9 +58,12 @@ namespace UnityGitControl.GitCli
             var selected = groups.SelectMany(g => g.Members).ToArray();
             if (File.Exists(index)) File.Copy(index, scratch);
             var env = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = scratch };
-            // Proposing an index edit must not invoke the repository's post-index-change
-            // hook on a throwaway index. Notify it once after actual publication.
-            string isolated = "-c \"core.hooksPath=" + scratch.Replace('\\', '/') + ".no-hooks\" ";
+            // Reserve a regular file so Git cannot run hooks for the scratch index and
+            // LFS cannot install them in a new directory. Scratch writes finish before disposal.
+            string hooksPath = scratch + ".no-hooks";
+            using var noHooks = new FileStream(hooksPath, FileMode.CreateNew, FileAccess.Write,
+                FileShare.Read, 1, FileOptions.DeleteOnClose);
+            string isolated = "-c " + GitProcess.Arg("core.hooksPath=" + hooksPath.Replace('\\', '/')) + " ";
             string before = Git("write-tree", token, env: env, options: isolated).Trim();
             string baseTree = before;
             var affected = new HashSet<string>(StringComparer.Ordinal);
