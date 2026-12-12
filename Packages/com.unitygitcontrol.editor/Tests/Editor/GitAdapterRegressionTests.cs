@@ -486,6 +486,38 @@ namespace UnityGitControl.Tests
             Assert.That(File.ReadAllText(Path.Combine(repo, "other.txt")), Is.EqualTo("unstaged separately"));
         }
 
+        [Test]
+        public void RevertRejectsSameLengthLfsCorruptionBeforeReplacingTheAssetOrItsMetadata()
+        {
+            const string asset = "Assets/Model.fbx";
+            string file = Path.Combine(repo, asset);
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            string storage = Path.Combine(repo, ".git", "isolated-lfs");
+            Git("config lfs.storage " + GitProcess.Arg(storage));
+            Git("lfs install --local --skip-repo");
+            File.WriteAllText(Path.Combine(repo, ".gitattributes"), "*.fbx filter=lfs diff=lfs merge=lfs -text\n");
+            File.WriteAllText(file, "file");
+            File.WriteAllText(file + ".meta", "original metadata");
+            Git("add .");
+            Git("commit -qm model");
+            string tree = Git("write-tree");
+            string oid = Git("show :" + asset).Split('\n').Single(line => line.StartsWith("oid sha256:", StringComparison.Ordinal)).Substring(11);
+            string payload = Path.Combine(storage, "objects", oid.Substring(0, 2), oid.Substring(2, 2), oid);
+            File.WriteAllText(file, "working asset");
+            File.WriteAllText(file + ".meta", "working metadata");
+            var changes = new LocalChanges(repo);
+            var review = changes.Review(LocalAction.Revert, new[] { asset }, CancellationToken.None);
+            Assert.That(review.Paths, Is.EquivalentTo(new[] { asset, asset + ".meta" }));
+            Assert.That(File.ReadAllText(payload), Is.EqualTo("file"));
+            File.WriteAllText(payload, "junk");
+
+            var error = Assert.Throws<IOException>(() => changes.Revert(review, _ => Assert.Fail("Reached the write gate.")));
+            Assert.That(error.Message, Does.Contain("SHA-256").And.Contain(asset));
+            Assert.That(File.ReadAllBytes(file), Is.EqualTo(Encoding.UTF8.GetBytes("working asset")));
+            Assert.That(File.ReadAllBytes(file + ".meta"), Is.EqualTo(Encoding.UTF8.GetBytes("working metadata")));
+            Assert.That(Git("write-tree"), Is.EqualTo(tree));
+        }
+
         [TestCase("index")]
         [TestCase("working")]
         [TestCase("recreated")]
@@ -817,7 +849,9 @@ namespace UnityGitControl.Tests
             Git("fast-import --quiet", import.Append("\ndone\n").ToString());
             string tree = Git("rev-parse refs/heads/scale^{tree}");
             var timer = Stopwatch.StartNew();
-            BranchCheckout.RequireLocalLfs(repo, tree, paths);
+            var expected = BranchCheckout.RequireLocalLfs(repo, tree, paths);
+            Assert.That(expected.Count, Is.EqualTo(paths.Length - 2));
+            Assert.That(expected[paths[2]], Is.EqualTo(expected[paths[3]]));
             TestContext.WriteLine("Verified 2,000 paths in " + timer.ElapsedMilliseconds + " ms.");
             File.WriteAllBytes(payload, new byte[1]);
             Assert.That(Assert.Throws<IOException>(() => BranchCheckout.RequireLocalLfs(repo, tree, paths)).Message, Does.Contain(paths[paths.Length - 1]));

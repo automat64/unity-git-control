@@ -60,7 +60,7 @@ namespace UnityGitControl.GitCli
             return (paths, lfs);
         }
 
-        internal static void RequireLocalLfs(string root, string tip, string[] paths)
+        internal static IReadOnlyDictionary<string, string> RequireLocalLfs(string root, string tip, string[] paths)
         {
             GitCheckout.RequireLfsFilter(root);
             string media = Git(root, "lfs env").Split('\n').FirstOrDefault(s => s.StartsWith("LocalMediaDir=", StringComparison.Ordinal));
@@ -70,42 +70,48 @@ namespace UnityGitControl.GitCli
             string requests = string.Join("\0", paths.Select(path => tip + ":" + path)) + "\0";
             string[] records = Run(root, "cat-file --batch-check --buffer -Z", CancellationToken.None, input: requests).Split('\0');
             if (records.Length != paths.Length + 1 || records[paths.Length].Length != 0) throw InvalidBatch();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var candidates = new List<(string oid, int size, string path)>();
+            var expected = new Dictionary<string, string>(StringComparer.Ordinal);
+            var small = new List<(string oid, int size, string path)>();
             for (int i = 0; i < paths.Length; i++)
             {
                 string[] fields = records[i].Split(' ');
                 if (fields.Length != 3 || fields[1] != "blob" ||
                     !long.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out long size)) throw InvalidBatch();
                 string oid = GitHistory.ObjectId(fields[0]);
-                if (size <= 1024 && seen.Add(oid)) candidates.Add((oid, (int)size, paths[i]));
+                if (size <= 1024) small.Add((oid, (int)size, paths[i]));
             }
-            if (candidates.Count == 0) return;
+            if (small.Count == 0) return expected;
+            // Read each distinct pointer once, but keep the expected object ID for every destination.
+            var candidates = small.GroupBy(c => c.oid, StringComparer.Ordinal).ToArray();
             string output = Path.Combine(Path.GetTempPath(), "ugc-lfs-pointers-" + Guid.NewGuid().ToString("N"));
             try
             {
                 Run(root, "cat-file --batch --buffer -Z", CancellationToken.None,
-                    input: string.Join("\0", candidates.Select(c => c.oid)) + "\0", outputFile: output);
+                    input: string.Join("\0", candidates.Select(c => c.Key)) + "\0", outputFile: output);
                 using var reader = new BinaryReader(File.OpenRead(output));
-                foreach (var candidate in candidates)
+                foreach (var group in candidates)
                 {
+                    var candidate = group.First();
                     // Frame by byte count. A small ordinary blob may contain NULs or invalid UTF-8.
                     byte[] header = Encoding.ASCII.GetBytes(candidate.oid + " blob " + candidate.size.ToString(CultureInfo.InvariantCulture) + "\0");
                     if (!reader.ReadBytes(header.Length).SequenceEqual(header)) throw InvalidBatch();
                     byte[] content = reader.ReadBytes(candidate.size);
                     if (content.Length != candidate.size || reader.BaseStream.ReadByte() != 0) throw InvalidBatch();
-                    RequirePointerObject(store, candidate.path, Encoding.UTF8.GetString(content));
+                    string oid = RequirePointerObject(store, candidate.path, Encoding.UTF8.GetString(content));
+                    if (oid != null)
+                        foreach (var entry in group) expected[entry.path] = oid;
                 }
                 if (reader.BaseStream.ReadByte() != -1) throw InvalidBatch();
+                return expected;
             }
             finally { File.Delete(output); }
         }
 
         private static IOException InvalidBatch() => new IOException("Git could not read the reviewed destination blobs. Refresh Branches and try again.");
 
-        private static void RequirePointerObject(string store, string path, string pointer)
+        private static string RequirePointerObject(string store, string path, string pointer)
         {
-            if (!pointer.StartsWith("version https://git-lfs.github.com/spec/v1\n", StringComparison.Ordinal)) return;
+            if (!pointer.StartsWith("version https://git-lfs.github.com/spec/v1\n", StringComparison.Ordinal)) return null;
             string oid = pointer.Split('\n').FirstOrDefault(l => l.StartsWith("oid sha256:", StringComparison.Ordinal))?.Substring(11);
             string size = pointer.Split('\n').FirstOrDefault(l => l.StartsWith("size ", StringComparison.Ordinal))?.Substring(5);
             if (oid == null || oid.Length != 64 || !oid.All(Uri.IsHexDigit) ||
@@ -113,7 +119,8 @@ namespace UnityGitControl.GitCli
                 throw new IOException("Invalid Git LFS pointer in the destination: " + path);
             var file = new FileInfo(Path.Combine(store, oid.Substring(0, 2), oid.Substring(2, 2), oid));
             if (!file.Exists || file.Length != bytes)
-                throw new IOException("Fetch the destination's Git LFS objects before switching. Missing object for " + path);
+                throw new IOException("Fetch the destination's Git LFS objects before checkout. Missing object for " + path);
+            return oid;
         }
 
         public string Apply(BranchSnapshot snapshot, BranchRef target, string[] lfsPaths) =>

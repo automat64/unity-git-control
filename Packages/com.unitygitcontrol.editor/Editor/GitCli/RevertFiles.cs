@@ -32,7 +32,7 @@ namespace UnityGitControl.GitCli
                 File.Copy(index, env["GIT_INDEX_FILE"]);
                 var paths = review.Paths.ToArray();
                 var lfs = GitCheckout.LfsPaths(review.Root, review.After, paths);
-                if (lfs.Length > 0) BranchCheckout.RequireLocalLfs(review.Root, review.After, lfs);
+                var expected = lfs.Length == 0 ? null : BranchCheckout.RequireLocalLfs(review.Root, review.After, lfs);
                 // Run checkout filters and materialize the whole group before touching any user file.
                 GitProcess.Run(review.Root, "checkout-index -z --stdin " + GitProcess.Arg("--prefix=" + files.Replace('\\', '/') + "/"),
                     CancellationToken.None, input: string.Join("\0", paths) + "\0", environment: env,
@@ -41,6 +41,14 @@ namespace UnityGitControl.GitCli
                 for (int i = 0; i < paths.Length; i++)
                 {
                     replacements[i] = WorktreeFile.Hash(WorktreeFile.Resolve(files, paths[i]));
+                    if (expected != null && expected.TryGetValue(paths[i], out string oid))
+                    {
+                        // Compare the rollback digest with the staged pointer before replacing any file.
+                        string actual = BitConverter.ToString(Convert.FromBase64String(replacements[i])).Replace("-", "");
+                        if (!string.Equals(actual, oid, StringComparison.OrdinalIgnoreCase))
+                            throw new IOException("Revert stopped. The restored data does not match the Git LFS SHA-256 for " +
+                                paths[i] + ". Check the local LFS object and fetch it again.");
+                    }
                     if (review.WorkingHashes[i] != null) Directory.CreateDirectory(Path.GetDirectoryName(Backup(i)));
                 }
                 beforeWrite(RestoredGuids(review, files));
