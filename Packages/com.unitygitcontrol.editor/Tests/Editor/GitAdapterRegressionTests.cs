@@ -104,9 +104,55 @@ namespace UnityGitControl.Tests
             var sync = new RemoteSync(repo);
             var target = sync.Inspect("origin", "main");
 
+            Assert.That(RemoteSync.HasOutgoingLfsPointers(target), Is.False);
             Assert.Throws<IOException>(() => sync.Push(target));
             Assert.That(File.ReadAllLines(captured), Is.EqualTo(new[] { "chosen.cs" }));
             Assert.That(Git("--git-dir=.git/peer.git rev-parse refs/heads/main"), Is.EqualTo(original));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PushChecksLfsObjectsFromIntermediateCommitsWithoutAHook(bool missingObject)
+        {
+            string original = Git("rev-parse HEAD");
+            string remote = Path.Combine(repo, ".git/peer.git");
+            Git("clone -q --bare --no-hardlinks . " + GitProcess.Arg(remote));
+            Git("remote add origin " + GitProcess.Arg(remote));
+            Git("fetch -q origin");
+            Git("lfs install --local --skip-repo");
+            Git("config lfs.storage " + GitProcess.Arg(Path.Combine(repo, ".git/local-lfs")));
+            File.WriteAllText(Path.Combine(repo, ".gitattributes"), "*.fbx filter=lfs diff=lfs merge=lfs -text\n");
+            byte[] data = { 0, 7, 42, 255 };
+            File.WriteAllBytes(Path.Combine(repo, "model.fbx"), data);
+            Git("add .");
+            Git("commit -qm model");
+            string model = Git("rev-parse HEAD");
+            Assert.That(Git("show HEAD:model.fbx"), Does.StartWith("version https://git-lfs"));
+            Git("rm -q model.fbx .gitattributes");
+            Git("commit -qm remove");
+            // LFS filters can install hooks during add. Use a fresh, empty hooks path for push.
+            Git("config core.hooksPath .git/no-push-hooks");
+            var sync = new RemoteSync(repo);
+            var target = sync.Inspect("origin", "main");
+            Assert.That(RemoteSync.HasOutgoingLfsPointers(target), Is.True);
+            Assert.That(RemoteSync.HasOutgoingLfsPointers(sync.Inspect("origin", "new-branch")), Is.True);
+            if (missingObject)
+            {
+                Git("config lfs.storage " + GitProcess.Arg(Path.Combine(repo, ".git/empty-lfs")));
+                Git("config lfs.allowincompletepush true");
+                Assert.That(Assert.Throws<IOException>(() => sync.Push(target)).Message, Does.Contain("LFS"));
+                Assert.That(Git("--git-dir=.git/peer.git rev-parse refs/heads/main"), Is.EqualTo(original));
+                return;
+            }
+
+            sync.Push(target);
+            Git("clone -q --no-hardlinks " + GitProcess.Arg(remote) + " .git/consumer");
+            string clone = Path.Combine(repo, ".git/consumer");
+            Git("-C .git/consumer config lfs.storage " + GitProcess.Arg(Path.Combine(clone, ".git/independent-lfs")));
+            Git("-C .git/consumer lfs install --local --skip-repo");
+            Git("-C .git/consumer lfs fetch origin " + model);
+            Git("-C .git/consumer switch -q --detach " + model);
+            Assert.That(File.ReadAllBytes(Path.Combine(clone, "model.fbx")), Is.EqualTo(data));
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]

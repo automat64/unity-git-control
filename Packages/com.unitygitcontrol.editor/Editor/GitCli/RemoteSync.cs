@@ -126,16 +126,9 @@ namespace UnityGitControl.GitCli
             string shortHead = c.Local.Head.Substring(0, 8);
             try
             {
-                // An LFS upload also works in clones whose pre-push hook has not been
-                // installed. Fail before moving the remote ref if the LFS transfer fails.
-                var files = Git(c.Local.Root, "ls-tree -r --name-only -z " + c.Local.Head)
-                    .Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
-                if (LfsPaths(c.Local.Root, c.Local.Head, files).Length != 0)
-                {
-                    Transfer(c.Local.Root, "lfs push " + Arg(c.Remote) + " " + c.Local.Head);
-                    if (Current(expected).Tip != expected.Tip)
-                        throw new IOException("The remote-tracking tip changed during LFS upload. Inspect the target again.");
-                }
+                UploadLfs(c);
+                if (Current(expected).Tip != expected.Tip)
+                    throw new IOException("The remote-tracking tip changed during push preparation. Inspect the target again.");
                 Transfer(c.Local.Root, "push --porcelain --no-force --no-follow-tags --recurse-submodules=no -- " +
                     Arg(c.Remote) + " " + Arg(c.Local.Head + ":" + dest));
             }
@@ -148,6 +141,29 @@ namespace UnityGitControl.GitCli
             catch (IOException ex) { throw new IOException("Push returned success, but remote verification failed. Fetch to check its result.", ex); }
             if (remoteHead != c.Local.Head + "\t" + dest) throw new IOException("The remote tip differs after push. Fetch to reconcile.");
             return "Pushed " + shortHead + " to " + c.Remote + "/" + c.Branch + ".";
+        }
+
+        private static void UploadLfs(SyncComparison c)
+        {
+            // Let LFS walk outgoing history even when the last LFS asset and its
+            // attribute rule were removed at the tip, or no pre-push hook exists.
+            try { Git(c.Local.Root, "lfs version"); }
+            catch (IOException)
+            {
+                if (HasOutgoingLfsPointers(c))
+                    throw new IOException("Install Git LFS before pushing commits that reference LFS objects.");
+                return;
+            }
+            Transfer(c.Local.Root, "lfs push " + Arg(c.Remote) + " " + c.Local.Head, "-c lfs.allowincompletepush=false ");
+        }
+
+        internal static bool HasOutgoingLfsPointers(SyncComparison c)
+        {
+            // Plain Git installations can still push. Check the pointer OID line
+            // so that replacing one pointer with another also counts.
+            string range = c.Tip == null ? c.Local.Head : c.Tip + ".." + c.Local.Head;
+            return Git(c.Local.Root, "log --format=%H -1 --root --diff-merges=first-parent --no-renames " +
+                "--no-ext-diff --no-textconv --text -G\"^oid sha256:[0-9a-f]{64}$\" --no-patch " + range + " --").Length != 0;
         }
 
         private static void RequireBranch(SyncComparison c)
