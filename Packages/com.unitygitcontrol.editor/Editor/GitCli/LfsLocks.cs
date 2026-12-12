@@ -18,13 +18,6 @@ namespace UnityGitControl.GitCli
 
         private static string Git(string root, string args) => GitProcess.Run(root, args, CancellationToken.None);
 
-        // Git LFS routes locks through its push remote. --remote alone can lose to a branch's pushRemote.
-        private static string LockCommand(string root, string branch, string remote, string args)
-        {
-            string options = "-c " + GitProcess.Arg("remote.lfspushdefault=" + remote) + " -c " +
-                GitProcess.Arg("branch." + branch + ".pushRemote=" + remote) + " ";
-            return GitProcess.Transfer(root, args, gitOptions: options);
-        }
         public string[] Remotes() => Git(project, "remote").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
 
         [DataContract] private sealed class Owner { [DataMember(Name = "name")] public string Name { get; set; } }
@@ -40,17 +33,19 @@ namespace UnityGitControl.GitCli
             [DataMember(Name = "theirs", IsRequired = true)] public Entry[] Theirs { get; set; }
         }
 
-        public LockSnapshot Read(string remote)
+        public LockSnapshot Read(string remote) => Read(remote, out _);
+
+        private LockSnapshot Read(string remote, out Func<string, string> request)
         {
             if (!Remotes().Contains(remote, StringComparer.Ordinal) || remote.StartsWith("-", StringComparison.Ordinal))
                 throw new IOException("Choose a configured Git remote and refresh its locks.");
             var state = new GitStatusReader(project).Read(CancellationToken.None);
-            string context = Context(state, remote);
+            string context = Context(state, remote, out request);
             string verify = "lfs locks --verify " + GitProcess.Arg("--remote=" + remote);
-            string json = LockCommand(state.Root, state.Branch, remote, verify + " --json");
+            string json = request(verify + " --json");
             // LFS 3.6 can print an empty JSON result and return success on network or auth errors.
             // Require an independent, successful non-JSON verify with the same paths, IDs and owners.
-            string plain = LockCommand(state.Root, state.Branch, remote, verify);
+            string plain = request(verify);
             return new LockSnapshot(state.Root, state.Branch, remote, context, ParseVerifiedLocks(json, plain));
         }
 
@@ -87,14 +82,34 @@ namespace UnityGitControl.GitCli
             return new FileLock(entry.Id, entry.Path, entry.Owner?.Name ?? "", mine);
         }
 
-        private static string Context(RepositoryState state, string remote)
+        private static string Context(RepositoryState state, string remote, out Func<string, string> request)
         {
-            // Keep endpoint data out of snapshots and diagnostic text, including authenticated URLs.
-            string endpoints = Git(state.Root, "remote get-url --push --all " + GitProcess.Arg(remote)) + "\n" +
+            // Git LFS routes locks through the push remote. Pin the same settings for verification
+            // and mutation without placing authenticated URLs in arguments or the UI snapshot.
+            string options = "-c " + GitProcess.Arg("remote.lfspushdefault=" + remote) + " -c " +
+                GitProcess.Arg("branch." + state.Branch + ".pushRemote=" + remote) + " ";
+            var environment = new Dictionary<string, string>();
+            void Pin(string key, string value)
+            {
+                string variable = "UGC_LOCK_URL_" + environment.Count;
+                environment.Add(variable, value);
+                options += "--config-env=" + GitProcess.Arg(key + "=" + variable) + " ";
+            }
+            string prefix = "remote." + remote + ".";
+            string pushUrls = Git(state.Root, "remote get-url --push --all -- " + GitProcess.Arg(remote)).TrimEnd('\r', '\n');
+            if (string.IsNullOrEmpty(pushUrls) || pushUrls.Contains("\n"))
+                throw new IOException("Choose a remote with a single push URL before managing locks.");
+            Pin(prefix + "pushurl", pushUrls);
+            string endpoints = pushUrls + "\0" +
                 string.Join("\n", Git(state.Root, "lfs env").Split('\n').Where(line => line.StartsWith("Endpoint", StringComparison.Ordinal))
                     .OrderBy(line => line, StringComparer.Ordinal));
-            foreach (string key in new[] { "lfs.pushurl", "remote." + remote + ".lfspushurl" })
-                endpoints += "\n" + Git(state.Root, "config --default \"\" --get " + GitProcess.Arg(key));
+            foreach (string key in new[] { "lfs.pushurl", "lfs.url", prefix + "lfspushurl", prefix + "lfsurl" })
+            {
+                string value = Git(state.Root, "config -z --default \"\" --get " + GitProcess.Arg(key)).TrimEnd('\0');
+                endpoints += "\0" + value;
+                if (value.Length != 0) Pin(key, value);
+            }
+            request = args => GitProcess.Transfer(state.Root, args, options, environment);
             string config = Path.Combine(state.Root, ".lfsconfig");
             using var hash = SHA256.Create();
             if (File.Exists(config))
@@ -122,7 +137,7 @@ namespace UnityGitControl.GitCli
 
         public LockSnapshot Change(LockSnapshot expected, string path, bool acquire)
         {
-            var now = Read(expected.Remote);
+            var now = Read(expected.Remote, out var request);
             if (now.Root != expected.Root || now.Branch != expected.Branch || now.Context != expected.Context)
                 throw new IOException("Repository or endpoint changed. Refresh locks before continuing.");
             WorktreeFile.Resolve(now.Root, path, allowMissing: !acquire);
@@ -130,12 +145,13 @@ namespace UnityGitControl.GitCli
             var previous = expected.Find(path);
             var current = now.Find(path);
             string remoteArg = GitProcess.Arg("--remote=" + now.Remote);
+            string command;
             if (acquire)
             {
                 if (current != null || previous != null) throw new IOException("File is already locked. Refresh to inspect its owner.");
                 string reason = Eligibility(now, path);
                 if (reason != null) throw new IOException(reason);
-                LockCommand(now.Root, now.Branch, now.Remote, "lfs lock " + remoteArg + " -- " + arg);
+                command = "lfs lock " + remoteArg + " -- " + arg;
             }
             else
             {
@@ -144,10 +160,17 @@ namespace UnityGitControl.GitCli
                 if (GitProcess.Run(now.Root, "status --porcelain=v1 -z -- " + arg,
                     CancellationToken.None, gitOptions: GitProcess.LiteralPathspecs).Length != 0)
                     throw new IOException("Commit or set aside changes to this file before releasing its lock.");
-                LockCommand(now.Root, now.Branch, now.Remote, "lfs unlock " + remoteArg + " " + GitProcess.Arg("--id=" + current.Id));
+                command = "lfs unlock " + remoteArg + " " + GitProcess.Arg("--id=" + current.Id);
             }
+            // Either server response can be slow. Never send an ID after its repository or
+            // endpoint changed while the request was in flight, even if ownership still matches.
+            var state = new GitStatusReader(project).Read(CancellationToken.None);
+            if (state.Root != now.Root || state.Branch != now.Branch || Context(state, now.Remote, out _) != now.Context)
+                throw new IOException("Repository or endpoint changed. Refresh locks before continuing.");
+            request(command);
             var after = Read(expected.Remote);
-            if (after.Context != now.Context || after.Branch != now.Branch || (acquire ? after.Find(path)?.Mine != true : after.Find(path)?.Id == current.Id))
+            if (after.Root != now.Root || after.Context != now.Context || after.Branch != now.Branch ||
+                (acquire ? after.Find(path)?.Mine != true : after.Find(path)?.Id == current.Id))
                 throw new IOException("The server did not confirm the requested change. Refresh locks and inspect ownership.");
             return after;
         }

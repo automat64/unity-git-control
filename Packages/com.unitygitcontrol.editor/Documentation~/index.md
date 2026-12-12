@@ -67,6 +67,8 @@ The viewer receives the Git revisions captured for that comparison. You can cont
 2. Acquire the lock before editing. This sends a request to the selected remote's LFS service. Another user can refresh locks from their own clone to see the owner. The badges are `L` for your lock and `L*` for another owner's lock.
 3. Commit and share the change, then refresh and release your own lock when the path is clean. If verification fails or expires, refresh to check ownership before acting. Host support, permissions and credentials determine the result.
 
+Use a remote with a single push URL for **File Locks**. If the branch, commit or LFS server changes during verification, refresh ownership on the intended remote before trying again.
+
 ## Resolve a conflict
 
 In **Pending Changes**, select the conflicted group and its specific path. **Inspect / preview merge** uses the active Editor installation's UnityYAMLMerge for a text scene or prefab with suitable base, ours and theirs revisions. Review the proposed contents before choosing **Replace file and stage merge**. Inspect the result in Unity. For binary files, missing stages or overlapping edits that the tool cannot resolve, resolve with your Git tools and refresh Changes. Finish the in-progress Git operation externally.
