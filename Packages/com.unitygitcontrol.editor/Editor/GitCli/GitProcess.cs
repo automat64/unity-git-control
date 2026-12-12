@@ -134,7 +134,8 @@ namespace UnityGitControl.GitCli
             return (output.Result, error.Result);
         }
 
-        internal static string Transfer(string directory, string arguments, string gitOptions = "")
+        internal static string Transfer(string directory, string arguments, string gitOptions = "",
+            IDictionary<string, string> environment = null)
         {
             // Supply a fallback for Git HTTP while preserving configured values and URL-specific overrides.
             // LFS and SSH have their own transport configuration.
@@ -142,7 +143,8 @@ namespace UnityGitControl.GitCli
                 Run(directory, "config --default=" + fallback + " --get " + key, CancellationToken.None).TrimEnd('\r', '\n'));
             string options = "-c " + HttpSetting("http.lowSpeedLimit", "1") + " -c " +
                 HttpSetting("http.lowSpeedTime", "120") + " " + gitOptions;
-            return Run(directory, arguments, CancellationToken.None, gitOptions: options, finishNaturally: true, network: true);
+            return Run(directory, arguments, CancellationToken.None, environment: environment,
+                gitOptions: options, finishNaturally: true, network: true);
         }
 
         internal static string Arg(string value)
