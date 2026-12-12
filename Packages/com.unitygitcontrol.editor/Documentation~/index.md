@@ -34,6 +34,8 @@ If you deleted an entire folder, restore the folder's tracked contents and its o
 
 **Incoming / Outgoing** compares HEAD to local remote-tracking refs. Choose the configured upstream or inspect a named remote and branch. **Fetch** updates the comparison from the server. **Push** sends the local commit to the inspected branch. If a push is rejected or its result is uncertain, fetch and inspect the remote tip before retrying. **Pull** requires a clean index and working tree and a fast-forward. Reconcile diverged histories with Git.
 
+Before updating the remote branch, **Push** asks Git LFS to upload objects from the outgoing history. This includes assets deleted in later commits. If the upload fails, your local commits remain available. Check the LFS installation, remote access and missing objects before retrying.
+
 **History** displays commits, filters and per-file changes. Select a Project asset to inspect its history or its metadata history. Merge commit diffs use the first parent. **Branches** shows local and remote-tracking refs. Switch to an existing local branch after fetching any required LFS objects. A slow local checkout can briefly hold Editor input while Unity protects those files.
 
 ### When Unity blocks a checkout
