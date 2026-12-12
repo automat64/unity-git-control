@@ -43,6 +43,10 @@ namespace UnityGitControl.Editor
                 int current = Math.Max(0, Array.IndexOf(Tools, EditorPrefs.GetString(Preference, "")));
                 int selected = EditorGUILayout.Popup("External diff viewer", current, Labels);
                 if (selected != current) EditorPrefs.SetString(Preference, Tools[selected]);
+                var updates = PackageUpdates.Shared;
+                bool enabled = updates.Automatic;
+                bool check = EditorGUILayout.ToggleLeft("Check GitHub for package updates once a day", enabled);
+                if (enabled != check) updates.Automatic = check;
             }
         };
     }

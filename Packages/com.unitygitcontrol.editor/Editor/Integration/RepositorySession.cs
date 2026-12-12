@@ -248,6 +248,8 @@ namespace UnityGitControl.Editor
 
         private static async Task<T> RunExclusive<T>(Func<string, Task<T>> operation)
         {
+            if (PackageUpdates.Shared.Installing)
+                throw new InvalidOperationException("Wait for Package Manager to finish updating Unity Git Control.");
             if (Busy || EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
                 throw new InvalidOperationException("Wait for Edit Mode and for the current Git operation, import or compilation to finish.");
             string project = Directory.GetParent(Application.dataPath).FullName;

@@ -4,6 +4,13 @@ To install any public version listed here, copy the Git URL under that version. 
 
 Versions 0.1.0-rc.1 and 0.1.0-rc.2 were private release candidates.
 
+## Unreleased
+
+### Added
+
+- **Changes** now shows available releases for direct Git installs. Choose **Update** to install the new tag, **Release notes** to review it or **Remind me later** to wait a day.
+- Use **Window → Unity Git Control → Check for Updates** at any time. Daily GitHub checks can be disabled under **Preferences → Unity Git Control**.
+
 ## 0.1.0-rc.4
 
 This release candidate protects staged Unity moves, checks outgoing LFS history and makes checkout and lock operations safer.

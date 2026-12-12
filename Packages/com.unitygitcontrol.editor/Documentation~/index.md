@@ -10,6 +10,16 @@ For a new project, initialize Git in the intended repository root. For an existi
 
 For large binary assets, set up LFS in the repository before adding the files. For example, `git lfs track "*.fbx"` writes an attribute rule. Review and commit `.gitattributes` with the assets it affects. Check an individual asset with `git check-attr filter lockable -- "Assets/Model.fbx"`. Existing tracked binaries may need a separate conversion. A lockable rule, LFS storage and a server lock are three separate steps.
 
+## Check for updates
+
+Starting with 0.1.0-rc.5, the **Changes** window checks the public GitHub release list in the background once every 24 hours while open. Use **Window → Unity Git Control → Check for Updates** to check immediately. The notice appears in **Changes**. Release candidates can update to newer candidates or stable releases. Stable installations only offer newer stable releases.
+
+Choose **Release notes** to review the changes or **Remind me later** to hide the notice for a day. **Update** asks Unity Package Manager to install the selected Git tag. Finish any Git operation and copy or finish an open commit draft before updating because Unity can reload scripts. Review and commit the updated `Packages/manifest.json` and `Packages/packages-lock.json` to share the update.
+
+The checker supports direct installs from this repository's HTTPS Git URL with the package subfolder and either a matching release tag or no revision. Updating an unpinned install pins it to the offered tag. Local, embedded, registry, indirect, fork, branch and commit-specific installs keep their existing update workflow. For versions before 0.1.0-rc.5, install a newer URL from the [changelog](../CHANGELOG.md) once to get the checker.
+
+Turn off **Check GitHub for package updates once a day** in **Edit → Preferences → Unity Git Control** to use manual checks only. Automatic checks skip batch mode and stay quiet when offline. Checks use the public GitHub API without your Git credentials or project data. The check time and offered version are cached in your Editor preferences.
+
 ## Review and share an edit
 
 In **Pending Changes**, check the asset groups in the list, then click **Stage** or **Unstage** above the commit message. An asset and its changed `.meta` share a row. If a file has both staged and unstaged edits, review the paths before changing its staged version. Unstage keeps the working files on disk.
