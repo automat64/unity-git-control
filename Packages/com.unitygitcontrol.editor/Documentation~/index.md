@@ -24,6 +24,8 @@ Staging a file enables the commit message. **Commit selected (N)** commits the s
 
 Git hooks can use their usual file patterns. For example, a pre-commit hook that runs `git diff --cached --name-only -- '*.cs'` sees the staged scripts included in the proposed commit. **Commit selected** leaves other staged scripts out of that check. File selections in the window still match exact names, including brackets in names such as `File[1].cs`.
 
+When **Stage** or **Revert** previews an LFS asset, the package isolates its temporary index from your repository hooks. It prevents Git LFS from creating temporary hook directories during the preview. Existing hook directories are left intact.
+
 Project badges use `*` for working changes, `S` for staged changes, `S*` for both and `!` for a conflict. Open the Changes window to keep the cache active, or choose **Unity Git Control** in the project's version control settings to keep badges active with the window closed.
 
 To recover a deleted tracked asset, right-click its row in **Pending Changes** and choose **Revert…**. Check the asset and its `.meta` in the preview, then choose **Revert reviewed paths**. Unity reimports the restored asset with the GUID from its metadata. You can also check multiple groups and use **Revert…** beside **Unstage**. Revert discards unstaged edits to the listed files and restores the versions currently staged in Git. For a staged deletion, **Unstage** the group first. For a moved asset, resolve the move if Unity reports that another path uses the GUID.
