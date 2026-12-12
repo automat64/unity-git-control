@@ -12,15 +12,15 @@ The Changes window groups an asset with its changed `.meta` file. Before a check
 
 The package targets Unity 6.3 LTS on Windows. Use Git for Windows 2.48 or newer on the Editor's `PATH`. Install Git LFS if your project tracks LFS files or uses locks.
 
-In **Window → Package Management → Package Manager**, choose **+ → Install package from git URL** and paste the URL for the **0.1.0-rc.3** release candidate.
+In **Window → Package Management → Package Manager**, choose **+ → Install package from git URL** and paste the URL for the **0.1.0-rc.4** release candidate.
 
 ```text
-https://github.com/automat64/unity-git-control.git?path=/Packages/com.unitygitcontrol.editor#v0.1.0-rc.3
+https://github.com/automat64/unity-git-control.git?path=/Packages/com.unitygitcontrol.editor#v0.1.0-rc.4
 ```
 
 To switch releases, paste the URL from the version you want in the [changelog](Packages/com.unitygitcontrol.editor/CHANGELOG.md). Unity records the resolved commit in `Packages/packages-lock.json`. Commit that file and the updated project manifest to share the version with your team.
 
-To follow development, omit `#v0.1.0-rc.3` from the URL. Select **Unity Git Control** in Package Manager and click **Update** to pick up newer commits on the default branch. [Updating Git packages](https://docs.unity3d.com/6000.3/Documentation/Manual/upm-ui-update.html)
+To follow development, omit `#v0.1.0-rc.4` from the URL. Select **Unity Git Control** in Package Manager and click **Update** to pick up newer commits on the default branch. [Updating Git packages](https://docs.unity3d.com/6000.3/Documentation/Manual/upm-ui-update.html)
 
 To develop the package itself, clone this repository and use **Install package from disk** to select [package.json](Packages/com.unitygitcontrol.editor/package.json).
 
