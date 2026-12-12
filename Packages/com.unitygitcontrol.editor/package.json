@@ -1,6 +1,6 @@
 {
   "name": "com.unitygitcontrol.editor",
-  "version": "0.1.0-rc.4",
+  "version": "0.1.0-rc.5",
   "license": "MIT",
   "displayName": "Unity Git Control",
   "description": "Review and commit Unity assets and metadata, synchronize Git branches, inspect history and manage Git LFS locks from the Windows Editor.",

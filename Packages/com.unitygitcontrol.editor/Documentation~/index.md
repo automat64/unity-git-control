@@ -101,7 +101,7 @@ In **Pending Changes**, select the conflicted group and its specific path. **Ins
 
 | Environment | Evidence |
 | --- | --- |
-| Windows 11 Pro, Unity 6000.6.9f1, Git 2.48.1.windows.1, Git LFS 3.6.1 | Release candidate 0.1.0-rc.4. EditMode coverage includes LFS transfer between local clones and lock checks against a local test service. |
+| Windows 11 Pro, Unity 6000.6.9f1, Git 2.48.1.windows.1, Git LFS 3.6.1 | Release candidates 0.1.0-rc.4 and 0.1.0-rc.5. Checks include local LFS transfers, a local lock service and a GitHub release update through Package Manager. |
 | Windows, Unity 6000.3.10f1, Git 2.48.1.windows.1, Git LFS 3.6.1 | Development host for local Git collaboration, checkout safety, lock failures, merge review and package regressions. |
 | Azure Repos over HTTPS | Two authenticated identities exchanged an LFS FBX and its metadata and verified lock acquisition, contention, ownership and release using Unity 6000.6.0f1. |
 | GitHub and GitLab | The same Git and LFS commands apply. Hosted transfer and two-identity lock verification are pending. |

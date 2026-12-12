@@ -4,7 +4,17 @@ To install any public version listed here, copy the Git URL under that version. 
 
 Versions 0.1.0-rc.1 and 0.1.0-rc.2 were private release candidates.
 
-## Unreleased
+## 0.1.0-rc.5
+
+Unity Git Control can now check for and install new releases from GitHub. If you have an earlier version, install this tag once to enable update notices.
+
+**Install this version**
+
+```text
+https://github.com/automat64/unity-git-control.git?path=/Packages/com.unitygitcontrol.editor#v0.1.0-rc.5
+```
+
+[GitHub release notes](https://github.com/automat64/unity-git-control/releases/tag/v0.1.0-rc.5)
 
 ### Added
 
